@@ -113,7 +113,7 @@ const handlers: Record<string, Handler> = {
     return inst
   },
   'instances:update': (id: string, patch: Partial<Instance>) => instances.updateInstance(id, patch),
-  'instances:delete': (id: string) => instances.deleteInstance(id),
+  'instances:delete': (id: string) => instances.deleteInstance(id, (x) => runningIds().includes(x)),
   'instances:duplicate': (id: string) => instances.duplicateInstance(id),
   'instances:openFolder': (id: string, sub?: string) => {
     const dir = path.join(instances.gameDir(id), sub || '')
@@ -270,6 +270,7 @@ if (!app.requestSingleInstanceLock()) {
     dirs.root()
     void applyProxy()
     createWindow()
+    win?.webContents.once('did-finish-load', () => instances.cleanupTrash())
     const selftest = process.env['AURORA_SELFTEST']
     if (selftest && win) {
       const w = win

@@ -95,7 +95,21 @@ export default function InstancePage() {
           footer={
             <>
               <button className="btn ghost" onClick={() => setConfirmDelete(false)}>Отмена</button>
-              <button className="btn danger" onClick={async () => { await api.deleteInstance(inst.id); setConfirmDelete(false); go('library') }}>
+              <button
+                className="btn danger"
+                disabled={isRun}
+                title={isRun ? 'Сначала закройте игру' : undefined}
+                onClick={async () => {
+                  try {
+                    await api.deleteInstance(inst.id)
+                    setConfirmDelete(false)
+                    go('library')
+                    toast(`Сборка «${inst.name}» удаляется — прогресс внизу`)
+                  } catch (e) {
+                    toast((e as Error).message, 'error')
+                  }
+                }}
+              >
                 <Trash2 size={15} /> Удалить навсегда
               </button>
             </>

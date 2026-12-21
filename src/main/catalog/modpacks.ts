@@ -7,7 +7,7 @@ import { dirs, getSettings } from '../settings'
 import { downloadAll, downloadFile, type DownloadItem } from '../util/net'
 import { safeJoin } from '../util/store'
 import { withTask, withCancellableTask, type TaskHandle } from "../events"
-import { createInstance, gameDir, deleteInstance, getInstance } from '../instances'
+import { createInstance, gameDir, discardInstance, getInstance } from '../instances'
 import { ensureInstalled } from '../minecraft/launch'
 import { modrinthVersions, getModrinthVersion, getModrinthProject, type MrVersion } from './modrinth'
 import { cfGet, cfPost, cfDownloadUrl, cfSha1, type CfFile } from './curseforge'
@@ -74,7 +74,7 @@ async function installMrpack(file: string, task: TaskHandle, meta: Partial<Insta
     await ensureInstalled(getInstance(inst.id), task)
     return getInstance(inst.id)
   } catch (e) {
-    deleteInstance(inst.id)
+    discardInstance(inst.id)
     throw e
   }
 }
@@ -124,7 +124,7 @@ async function installCfZip(file: string, task: TaskHandle, meta: Partial<Instan
     await ensureInstalled(getInstance(inst.id), task)
     return getInstance(inst.id)
   } catch (e) {
-    deleteInstance(inst.id)
+    discardInstance(inst.id)
     throw e
   }
 }

@@ -5,7 +5,7 @@ import { addOffline } from './auth/accounts'
 import { copyDir } from './util/store'
 import AdmZip from 'adm-zip'
 import type { Task } from '@shared/types'
-import { createInstance, getInstance, gameDir, deleteInstance, listInstances } from './instances'
+import { createInstance, getInstance, gameDir, discardInstance, listInstances } from './instances'
 import { inspectImport, importInstance } from './importer'
 import { useFolder, pushInstances, listRemote, pullInstance } from './sync'
 import { ensureInstalled, launchInstance, stopInstance, runningIds, getLog } from './minecraft/launch'
@@ -150,7 +150,7 @@ export async function runSelfTest(win: BrowserWindow, outDir: string): Promise<v
     fs.writeFileSync(path.join(gameDir(syncInst.id), 'mods', 'my-local-mod.jar'), 'not a real jar')
     useFolder(path.join(outDir, 'cloud'))
     const pushed = await pushInstances([syncInst.id])
-    deleteInstance(syncInst.id)
+    discardInstance(syncInst.id)
     const state = (await listRemote()).find((r) => r.id === syncInst.id)?.state
     const pulled = await pullInstance(syncInst.id)
     const mods = fs.readdirSync(path.join(gameDir(pulled.id), 'mods'))
@@ -266,7 +266,7 @@ export async function runAutoTest(spec: string, outFile: string): Promise<void> 
     for (let i = 0; i < 60 && runningIds().includes(copyId); i++) await wait(1000)
     await wait(3000)
     try {
-      deleteInstance(copyId)
+      discardInstance(copyId)
     } catch {
       /* удалим при следующем запуске */
     }
