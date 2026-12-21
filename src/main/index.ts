@@ -2,7 +2,7 @@ import { app, BrowserWindow, ipcMain, shell, dialog, nativeTheme, screen } from 
 import path from 'path'
 import fs from 'fs'
 import os from 'os'
-import type { Instance, Settings, CrashAnalysis, LoaderType, ModUpdate } from '@shared/types'
+import type { Instance, Settings, CrashAnalysis, LoaderType, ModUpdate, ProjectType } from '@shared/types'
 import { getSettings, updateSettings, publicSettings, dirs } from './settings'
 import * as instances from './instances'
 import * as accounts from './auth/accounts'
@@ -12,6 +12,7 @@ import * as skins from './skins'
 import * as modrinth from './catalog/modrinth'
 import * as curseforge from './catalog/curseforge'
 import * as packs from './catalog/modpacks'
+import { installProject, compatibility, type InstallOptions } from './catalog/projects'
 import { listVersions } from './minecraft/versions'
 import { listLoaderVersions } from './minecraft/loaders'
 import { launchInstance, stopInstance, runningIds, getLog, reinstallInstance, changeLoaderVersion } from './minecraft/launch'
@@ -160,10 +161,9 @@ const handlers: Record<string, Handler> = {
       : curseforge.curseforgeFiles(projectId, mc, loader),
   'catalog:installPack': (source: 'modrinth' | 'curseforge', projectId: string, versionId?: string) =>
     source === 'modrinth' ? packs.installModrinthPack(projectId, versionId) : packs.installCurseforgePack(projectId, versionId),
-  'catalog:installProject': (source: 'modrinth' | 'curseforge', instanceId: string, projectId: string, type: 'mod' | 'resourcepack' | 'shader', versionId?: string) =>
-    source === 'modrinth'
-      ? packs.installModrinthProject(instanceId, projectId, type, versionId)
-      : packs.installCurseforgeProject(instanceId, projectId, type, versionId),
+  'catalog:installProject': (source: 'modrinth' | 'curseforge', instanceId: string, projectId: string, type: ProjectType, opts?: InstallOptions) =>
+    installProject(source, instanceId, projectId, type, opts),
+  'catalog:compat': (source: 'modrinth' | 'curseforge', projectId: string, type: ProjectType) => compatibility(source, projectId, type),
   'catalog:importFile': (file: string) => packs.importPackFile(file),
   'import:inspect': (file: string) => importer.inspectImport(file),
   'import:run': (file: string, opts?: importer.ImportOptions) => importer.importInstance(file, opts),

@@ -6,6 +6,8 @@ export interface Instance {
   mcVersion: string
   loader: LoaderType
   loaderVersion?: string
+  /** игровой движок: java (по умолчанию) или rust (клиент Pomme, только 1.20+) */
+  engine?: GameEngine
   /** id установленной версии (например fabric-loader-0.16.5-1.21.1) */
   versionId?: string
   /** при первом запуске скачать и проверить файлы версии заново */
@@ -346,4 +348,26 @@ export interface MirrorHealth {
   ok: boolean | null
   checkedAt: number
   error?: string
+}
+
+export type GameEngine = 'java' | 'rust'
+export type ProjectType = 'mod' | 'resourcepack' | 'shader'
+
+/** Можно ли поставить проект из каталога в сборку. */
+export interface InstallCompat {
+  instanceId: string
+  /** ok — подходит, warn — может работать, no — несовместимо */
+  level: 'ok' | 'warn' | 'no'
+  reason?: string
+  version?: string
+  installed: boolean
+  /** стоит ровно та версия, что будет установлена */
+  installedSame: boolean
+}
+
+export interface InstallResult {
+  installed: string[]
+  skipped: string[]
+  replaced: string[]
+  warnings: string[]
 }

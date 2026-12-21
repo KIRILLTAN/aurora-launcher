@@ -11,6 +11,7 @@ import { createInstance, gameDir, discardInstance, getInstance } from '../instan
 import { ensureInstalled } from '../minecraft/launch'
 import { modrinthVersions, getModrinthVersion, getModrinthProject, type MrVersion } from './modrinth'
 import { cfGet, cfPost, cfDownloadUrl, cfSha1, type CfFile } from './curseforge'
+import { installProject } from './projects'
 
 interface MrIndex {
   name: string
@@ -195,56 +196,20 @@ export function installPackFromUrl(url: string, name?: string): Promise<Instance
 
 const TYPE_DIR: Record<string, string> = { mod: 'mods', resourcepack: 'resourcepacks', shader: 'shaderpacks' }
 
-export function installModrinthProject(
+/** Совместимость со старыми вызовами (пресеты, самопроверка): возвращает имена установленных файлов. */
+export async function installModrinthProject(
   instanceId: string,
   projectId: string,
   type: 'mod' | 'resourcepack' | 'shader',
   versionId?: string,
   loaderOverride?: string
 ): Promise<string[]> {
-  const inst = getInstance(instanceId)
-  return withCancellableTask('Установка из Modrinth', async (t) => {
-    const installed: string[] = []
-    const seen = new Set<string>()
-    const install = async (pid: string, vid?: string): Promise<void> => {
-      if (seen.has(pid)) return
-      seen.add(pid)
-      const loader = type === 'mod' ? loaderOverride || inst.loader : undefined
-      const v = vid ? await getModrinthVersion(vid) : (await modrinthVersions(pid, inst.mcVersion, loader))[0]
-      if (!v) throw new Error(`Нет версии под Minecraft ${inst.mcVersion}${loader ? ' / ' + loader : ''}`)
-      const f = v.files.find((x) => x.primary) || v.files[0]
-      const dst = safeJoin(gameDir(instanceId), path.join(TYPE_DIR[type], f.filename))
-      t.detail(f.filename)
-      await downloadFile({ url: f.url, path: dst, sha1: f.hashes.sha1 }, undefined, 3, t.signal)
-      installed.push(f.filename)
-      if (type === 'mod') {
-        for (const d of v.dependencies.filter((d) => d.dependency_type === 'required' && d.project_id)) {
-          await install(d.project_id!, d.version_id).catch(() => undefined)
-        }
-      }
-    }
-    await install(projectId, versionId)
-    return installed
-  })
+  const r = await installProject('modrinth', instanceId, projectId, type, { versionId, loaderOverride })
+  return r.installed
 }
 
-export function installCurseforgeProject(instanceId: string, projectId: string, type: 'mod' | 'resourcepack' | 'shader', fileId?: string): Promise<string[]> {
-  const inst = getInstance(instanceId)
-  return withCancellableTask('Установка из CurseForge', async (t) => {
-    let f: CfFile
-    if (fileId) f = (await cfGet<{ data: CfFile }>(`/mods/${projectId}/files/${fileId}`)).data
-    else {
-      const p = new URLSearchParams({ gameVersion: inst.mcVersion, pageSize: '1' })
-      const ids: Record<string, number> = { forge: 1, fabric: 4, quilt: 5, neoforge: 6 }
-      if (type === 'mod' && ids[inst.loader]) p.set('modLoaderType', String(ids[inst.loader]))
-      const list = (await cfGet<{ data: CfFile[] }>(`/mods/${projectId}/files?${p}`)).data
-      if (!list[0]) throw new Error(`Нет файла под Minecraft ${inst.mcVersion}`)
-      f = list[0]
-    }
-    t.detail(f.fileName)
-    await downloadFile({ url: cfDownloadUrl(f), path: safeJoin(gameDir(instanceId), path.join(TYPE_DIR[type], f.fileName)), sha1: cfSha1(f) }, undefined, 3, t.signal)
-    return [f.fileName]
-  })
+export async function installCurseforgeProject(instanceId: string, projectId: string, type: 'mod' | 'resourcepack' | 'shader', fileId?: string): Promise<string[]> {
+  return (await installProject('curseforge', instanceId, projectId, type, { versionId: fileId })).installed
 }
 
 /** Экспорт сборки в .mrpack-совместимый zip (моды кладутся целиком в overrides). */

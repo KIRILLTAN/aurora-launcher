@@ -21,6 +21,8 @@ import type {
   ScreenshotInfo,
   ImportPreview,
   DownloadSource,
+  InstallCompat,
+  InstallResult,
   MirrorHealth
 } from '@shared/types'
 
@@ -80,8 +82,15 @@ export const api = {
   catalogVersions: (source: 'modrinth' | 'curseforge', projectId: string, mc?: string, loader?: string) =>
     call<CatalogVersion[]>('catalog:versions', source, projectId, mc, loader),
   installPack: (source: 'modrinth' | 'curseforge', projectId: string, versionId?: string) => call<Instance>('catalog:installPack', source, projectId, versionId),
-  installProject: (source: 'modrinth' | 'curseforge', instanceId: string, projectId: string, type: Exclude<CatalogType, 'modpack'>, versionId?: string) =>
-    call<string[]>('catalog:installProject', source, instanceId, projectId, type, versionId),
+  installProject: (
+    source: 'modrinth' | 'curseforge',
+    instanceId: string,
+    projectId: string,
+    type: Exclude<CatalogType, 'modpack'>,
+    opts: { versionId?: string; deps?: boolean; force?: boolean } = {}
+  ) => call<InstallResult>('catalog:installProject', source, instanceId, projectId, type, opts),
+  compat: (source: 'modrinth' | 'curseforge', projectId: string, type: Exclude<CatalogType, 'modpack'>) =>
+    call<InstallCompat[]>('catalog:compat', source, projectId, type),
   importFile: (file: string) => call<Instance>('catalog:importFile', file),
   installUrl: (url: string, name?: string) => call<Instance>('catalog:installUrl', url, name),
   importInspect: (file: string) => call<ImportPreview>('import:inspect', file),
