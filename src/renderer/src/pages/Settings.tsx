@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { FolderOpen, RefreshCw, KeyRound, Sparkles, MemoryStick, Palette, Rocket, ExternalLink, Keyboard } from 'lucide-react'
+import { FolderOpen, RefreshCw, KeyRound, Sparkles, MemoryStick, Palette, Rocket, ExternalLink, Keyboard, X } from 'lucide-react'
 import type { Settings, OverlayConfig, CustomTheme } from '@shared/types'
 import { applyCustomTheme, sanitizeTheme } from '../theme'
 import { NetworkCard } from '../components/Network'
@@ -82,7 +82,122 @@ const OVERLAY_TOGGLES: [keyof OverlayConfig, string][] = [
   ['totemBoth', 'Тотем и в правую руку при TNT']
 ]
 
-const DEFAULT_OVERLAY: OverlayConfig = { loot: true, worldIcons: true, radius: 24, arrows: true, coords: false, fps: false, clock: false, armor: true, offhand: true, rightSide: false, maxLines: 8, borderless: true, autoRefill: false, emergencyTotem: false, totemHp: 0, totemBoth: true }
+const DEFAULT_OVERLAY: OverlayConfig = { loot: true, worldIcons: true, radius: 24, arrows: true, coords: false, fps: false, clock: false, armor: true, offhand: true, rightSide: false, maxLines: 8, borderless: true, autoRefill: false, emergencyTotem: false, totemHp: 0, totemBoth: true, players: false, playerRadius: 64, playerExclude: [], hitboxes: false, hitboxColor: '#38c6ff', hitboxHiddenColor: '#ff3d6e', hitboxOpacity: 0.85, hitboxBrightness: 1, nametags: false, nametagScale: 1, nametagStyle: 'dark', nametagHealth: true, nametagDistance: true }
+
+/** Ползунок: значение меняется на лету, а сохраняется, когда отпустили (без записи настроек на каждый пиксель). */
+function Slider({ value, min, max, step, format, onCommit }: { value: number; min: number; max: number; step: number; format: (v: number) => string; onCommit: (v: number) => void }) {
+  const [v, setV] = useState(value)
+  useEffect(() => setV(value), [value])
+  const commit = (): void => {
+    if (v !== value) onCommit(v)
+  }
+  return (
+    <div className="row" style={{ gap: 10, flex: 1 }}>
+      <input type="range" min={min} max={max} step={step} value={v} onChange={(e) => setV(parseFloat(e.target.value))} onPointerUp={commit} onKeyUp={commit} onBlur={commit} />
+      <span className="small muted" style={{ width: 44, textAlign: 'right' }}>{format(v)}</span>
+    </div>
+  )
+}
+
+/** Игроки рядом, хитбоксы и ники — три независимые функции и общий список исключений. */
+function PlayersHelper({ overlay, save }: { overlay: OverlayConfig; save: (p: Partial<OverlayConfig>) => void }) {
+  const [nick, setNick] = useState('')
+  const exclude = overlay.playerExclude || []
+  const add = (): void => {
+    const names = nick.split(/[\s,;]+/).map((n) => n.trim()).filter((n) => /^[A-Za-z0-9_]{1,16}$/.test(n))
+    const fresh = names.filter((n) => !exclude.some((e) => e.toLowerCase() === n.toLowerCase()))
+    if (fresh.length) save({ playerExclude: [...exclude, ...fresh] })
+    setNick('')
+  }
+  const line = { justifyContent: 'space-between', padding: '6px 2px' }
+  return (
+    <div className="col" style={{ gap: 4, marginTop: 6 }}>
+      <div className="row" style={line}>
+        <span className="small"><b>Игроки рядом</b> — список, как у лута</span>
+        <Switch on={overlay.players} onChange={(v) => save({ players: v })} />
+      </div>
+      {overlay.players && (
+        <div className="row" style={line}>
+          <span className="small muted">Радиус поиска</span>
+          <select className="select" style={{ width: 130, height: 32 }} value={overlay.playerRadius} onChange={(e) => save({ playerRadius: parseInt(e.target.value) })}>
+            {[16, 32, 48, 64, 96, 128].map((r) => <option key={r} value={r}>{r} блоков</option>)}
+          </select>
+        </div>
+      )}
+      <div className="row" style={line}>
+        <span className="small"><b>Хитбоксы игроков</b></span>
+        <Switch on={overlay.hitboxes} onChange={(v) => save({ hitboxes: v })} />
+      </div>
+      {overlay.hitboxes && (
+        <>
+          <div className="theme-colors" style={{ gridTemplateColumns: '1fr 1fr' }}>
+            <label>
+              Цвет рамки
+              <input type="color" value={overlay.hitboxColor} onChange={(e) => save({ hitboxColor: e.target.value })} />
+            </label>
+            <label>
+              Цвет, если игрок за блоками
+              <input type="color" value={overlay.hitboxHiddenColor} onChange={(e) => save({ hitboxHiddenColor: e.target.value })} />
+            </label>
+          </div>
+          <div className="row" style={line}>
+            <span className="small muted" style={{ width: 110 }}>Прозрачность</span>
+            <Slider value={overlay.hitboxOpacity} min={0.2} max={1} step={0.05} format={(v) => Math.round(v * 100) + '%'} onCommit={(v) => save({ hitboxOpacity: v })} />
+          </div>
+          <div className="row" style={line}>
+            <span className="small muted" style={{ width: 110 }}>Яркость</span>
+            <Slider value={overlay.hitboxBrightness} min={0.5} max={2} step={0.05} format={(v) => Math.round(v * 100) + '%'} onCommit={(v) => save({ hitboxBrightness: v })} />
+          </div>
+        </>
+      )}
+      <div className="row" style={line}>
+        <span className="small"><b>Ники над игроками всегда</b> — даже если присел или невидим</span>
+        <Switch on={overlay.nametags} onChange={(v) => save({ nametags: v })} />
+      </div>
+      {overlay.nametags && (
+        <>
+          <div className="row" style={line}>
+            <span className="small muted">Стиль</span>
+            <select className="select" style={{ width: 160, height: 32 }} value={overlay.nametagStyle} onChange={(e) => save({ nametagStyle: e.target.value as OverlayConfig['nametagStyle'] })}>
+              <option value="dark">Тёмная плашка</option>
+              <option value="clear">Без фона</option>
+              <option value="accent">С рамкой</option>
+            </select>
+          </div>
+          <div className="row" style={line}>
+            <span className="small muted" style={{ width: 110 }}>Размер</span>
+            <Slider value={overlay.nametagScale} min={0.6} max={1.8} step={0.05} format={(v) => Math.round(v * 100) + '%'} onCommit={(v) => save({ nametagScale: v })} />
+          </div>
+          <div className="row" style={line}>
+            <span className="small muted">Здоровье рядом с ником</span>
+            <Switch on={overlay.nametagHealth} onChange={(v) => save({ nametagHealth: v })} />
+          </div>
+          <div className="row" style={line}>
+            <span className="small muted">Расстояние рядом с ником</span>
+            <Switch on={overlay.nametagDistance} onChange={(v) => save({ nametagDistance: v })} />
+          </div>
+        </>
+      )}
+      <div className="col" style={{ gap: 6, marginTop: 6 }}>
+        <span className="small"><b>Не показывать игроков</b> <span className="muted">— эти ники не появятся ни в списке, ни в хитбоксах, ни над головой</span></span>
+        <div className="row" style={{ gap: 8 }}>
+          <input className="input" style={{ flex: 1, height: 32 }} placeholder="Ник (можно несколько через пробел)" value={nick} maxLength={200} onChange={(e) => setNick(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && add()} />
+          <button className="btn sm" disabled={!nick.trim()} onClick={add}>Добавить</button>
+        </div>
+        {exclude.length > 0 && (
+          <div className="row wrap" style={{ gap: 6 }}>
+            {exclude.map((n) => (
+              <span key={n} className="chip">
+                {n}
+                <X size={12} style={{ cursor: 'pointer' }} onClick={() => save({ playerExclude: exclude.filter((e) => e !== n) })} />
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
 
 export default function SettingsPage() {
   const { settings, setSettings, toast, update } = useStore()
@@ -144,7 +259,7 @@ export default function SettingsPage() {
             <div className="text">
               <b>Aurora Helper — оверлей по F6</b>
               <span>
-                Не мод: работает на ванилле и любом загрузчике (Minecraft 1.14.4+, Forge 1.17+). В игре нажмите <span className="kbd">F6</span> — меню, ↑↓ выбор, ←→ изменить. Полный экран помощник сам делает «без рамки», чтобы оверлей был виден. Автоподмена: когда в руке кончился стак, сломался инструмент или броня либо сработал тотем, такая же вещь берётся из инвентаря. Аварийный тотем: прямо перед смертельным ударом, падением или в огне тотем из инвентаря сам встаёт в левую руку, а когда опасность пройдёт — возвращается прежний предмет (на некоторых серверах такое запрещено).
+                Не мод: работает на ванилле и любом загрузчике (Minecraft 1.14.4+, Forge 1.17+). В игре нажмите <span className="kbd">F6</span> — меню, ↑↓ выбор, ←→ изменить. Полный экран помощник сам делает «без рамки», чтобы оверлей был виден. Автоподмена: когда в руке кончился стак, сломался инструмент или броня либо сработал тотем, такая же вещь берётся из инвентаря. Аварийный тотем: прямо перед смертельным ударом, падением или в огне тотем из инвентаря сам встаёт в левую руку, а когда опасность пройдёт — возвращается прежний предмет. Игроки рядом, хитбоксы и ники видны только вам, в оверлее (на некоторых серверах такие функции запрещены правилами).
               </span>
             </div>
             <Switch on={settings.helperEnabled} onChange={(v) => patch({ helperEnabled: v })} />
@@ -175,6 +290,7 @@ export default function SettingsPage() {
               )}
             </div>
           )}
+          {settings.helperEnabled && <PlayersHelper overlay={overlay} save={(p) => void patch({ overlay: { ...overlay, ...p } })} />}
           <div className="divider" />
           <h3 className="row"><Rocket size={17} /> Запуск</h3>
           <div className="setting-row">

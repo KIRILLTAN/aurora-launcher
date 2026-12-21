@@ -25,6 +25,19 @@ interface Snap {
   main?: Stack | null
   off?: Stack | null
   loot?: { p: number[]; i: Stack | null }[]
+  pl?: PlayerSnap[]
+}
+/** Игрок рядом: ник, позиция, рамка хитбокса [minX,minY,minZ,maxX,maxY,maxZ], видимость, здоровье, поглощение, присел, невидим, наблюдатель. */
+interface PlayerSnap {
+  n: string
+  p: number[]
+  b?: number[]
+  v: boolean
+  h?: number
+  a?: number
+  c?: boolean
+  i?: boolean
+  s?: boolean
 }
 interface MenuState {
   index: number
@@ -41,6 +54,8 @@ interface IconDef {
 }
 
 const world = document.getElementById('world')!
+const boxes = document.getElementById('boxes') as HTMLCanvasElement
+const tags = document.getElementById('tags')!
 const hud = document.getElementById('hud')!
 let snap: Snap = {}
 let cfg: OverlayConfig | null = null
@@ -69,6 +84,8 @@ window.aurora.on('overlay:data', (line) => {
 setInterval(() => {
   if (performance.now() - lastDataAt < 300) return
   for (const el of pool) if (el.style.display !== 'none') el.style.display = 'none'
+  for (const el of tagPool) if (el.style.display !== 'none') el.style.display = 'none'
+  clearBoxes()
 }, 100)
 window.aurora.on('overlay:config', (p) => {
   const payload = p as { config: OverlayConfig; menu: MenuState | null }
@@ -231,6 +248,124 @@ function project(x: number, y: number, z: number): { sx: number; sy: number; dep
   return { sx: ((ndcX + 1) / 2) * W, sy: ((1 - ndcY) / 2) * H, depth }
 }
 
+/** Проекция без отсечения по краю экрана — для рёбер хитбокса (часть рамки может быть за экраном). */
+function projectRaw(x: number, y: number, z: number): [number, number] | null {
+  const cam = snap.cam
+  if (!cam) return null
+  const [cx, cy, cz, yawDeg, pitchDeg] = cam
+  const yaw = (yawDeg * Math.PI) / 180
+  const pitch = (pitchDeg * Math.PI) / 180
+  const fx = -Math.sin(yaw) * Math.cos(pitch)
+  const fy = -Math.sin(pitch)
+  const fz = Math.cos(yaw) * Math.cos(pitch)
+  const rx = -Math.cos(yaw)
+  const rz = -Math.sin(yaw)
+  const ux = -rz * fy
+  const uy = rz * fx - rx * fz
+  const uz = rx * fy
+  const dx = x - cx
+  const dy = y - cy
+  const dz = z - cz
+  const depth = dx * fx + dy * fy + dz * fz
+  if (depth < 0.05) return null
+  const W = window.innerWidth
+  const H = window.innerHeight
+  const t = Math.tan((((snap.fov || 70) * Math.PI) / 180) / 2)
+  return [((dx * rx + dz * rz) / (depth * t * (W / H)) + 1) / 2 * W, (1 - (dx * ux + dy * uy + dz * uz) / (depth * t)) / 2 * H]
+}
+
+// ---------- Игроки: хитбоксы, ники, список ----------
+let boxesDirty = false
+function clearBoxes(): void {
+  if (!boxesDirty) return
+  boxes.getContext('2d')!.clearRect(0, 0, boxes.width, boxes.height)
+  boxesDirty = false
+}
+
+/** Цвет #rrggbb с яркостью: меньше 1 — темнее, больше 1 — ближе к белому. */
+function shade(hex: string, brightness: number, alpha: number): string {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim())
+  const n = m ? parseInt(m[1], 16) : 0x38c6ff
+  let rgb = [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+  const b = Math.max(0.3, Math.min(2, brightness || 1))
+  rgb = b <= 1 ? rgb.map((c) => c * b) : rgb.map((c) => c + (255 - c) * (b - 1))
+  return `rgba(${rgb.map((c) => Math.round(c)).join(',')},${Math.max(0.1, Math.min(1, alpha))})`
+}
+
+// рёбра коробки: индексы углов (бит 1 — x, бит 2 — y, бит 4 — z)
+const EDGES = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]]
+
+function drawBoxes(list: PlayerSnap[], c: OverlayConfig): void {
+  const dpr = window.devicePixelRatio || 1
+  const W = Math.round(window.innerWidth * dpr)
+  const H = Math.round(window.innerHeight * dpr)
+  if (boxes.width !== W || boxes.height !== H) {
+    boxes.width = W
+    boxes.height = H
+  }
+  const g = boxes.getContext('2d')!
+  g.setTransform(1, 0, 0, 1, 0, 0)
+  g.clearRect(0, 0, W, H)
+  boxesDirty = list.length > 0
+  g.setTransform(dpr, 0, 0, dpr, 0, 0)
+  g.lineJoin = 'round'
+  for (const p of list) {
+    if (!p.b) continue
+    const [x0, y0, z0, x1, y1, z1] = p.b
+    const pts: ([number, number] | null)[] = []
+    for (let k = 0; k < 8; k++) pts.push(projectRaw(k & 1 ? x1 : x0, k & 2 ? y1 : y0, k & 4 ? z1 : z0))
+    // за непрозрачными блоками — свой, более яркий цвет и сильнее свечение, чтобы игрок был заметен
+    const hidden = !p.v
+    const color = shade(hidden ? c.hitboxHiddenColor : c.hitboxColor, hidden ? (c.hitboxBrightness || 1) * 1.25 : c.hitboxBrightness, c.hitboxOpacity)
+    const dist = snap.cam ? Math.hypot(p.p[0] - snap.cam[0], p.p[1] - snap.cam[1], p.p[2] - snap.cam[2]) : 8
+    g.lineWidth = Math.max(1, Math.min(2.5, 24 / Math.max(1, dist)))
+    g.strokeStyle = color
+    g.shadowColor = color
+    g.shadowBlur = hidden ? 10 : 4
+    g.beginPath()
+    for (const [a, b] of EDGES) {
+      const pa = pts[a]
+      const pb = pts[b]
+      if (!pa || !pb) continue
+      g.moveTo(pa[0], pa[1])
+      g.lineTo(pb[0], pb[1])
+    }
+    g.stroke()
+  }
+}
+
+const tagPool: HTMLDivElement[] = []
+function tagEl(i: number): HTMLDivElement {
+  while (tagPool.length <= i) {
+    const el = document.createElement('div')
+    el.className = 'tag'
+    tags.appendChild(el)
+    tagPool.push(el)
+  }
+  return tagPool[i]
+}
+
+function hearts(p: PlayerSnap): string {
+  if (p.h === undefined) return ''
+  const hp = Math.round(p.h * 5) / 10
+  const cls = p.h > 12 ? 'ok' : p.h > 6 ? 'warn' : 'bad'
+  return ` <span class="${cls}">${hp}❤</span>${p.a ? `<span class="gold">+${Math.round(p.a * 5) / 10}</span>` : ''}`
+}
+
+/** Игроки рядом с учётом радиуса и списка исключений (ники без учёта регистра). */
+function nearbyPlayers(c: OverlayConfig): (PlayerSnap & { d: number })[] {
+  if (!snap.pl || !snap.pos) return []
+  const skip = new Set((c.playerExclude || []).map((n) => n.trim().toLowerCase()).filter(Boolean))
+  const out: (PlayerSnap & { d: number })[] = []
+  for (const p of snap.pl) {
+    if (skip.has(p.n.toLowerCase())) continue
+    const d = Math.hypot(p.p[0] - snap.pos[0], p.p[1] - snap.pos[1], p.p[2] - snap.pos[2])
+    if (d > c.playerRadius) continue
+    out.push({ ...p, d })
+  }
+  return out.sort((a, b) => a.d - b.d)
+}
+
 // пул элементов для иконок в мире — без пересоздания DOM каждый кадр
 const pool: HTMLDivElement[] = []
 function worldIcon(i: number): HTMLDivElement {
@@ -279,6 +414,33 @@ function render(): void {
   }
   for (let i = used; i < pool.length; i++) pool[i].style.display = 'none'
 
+  // --- игроки: хитбоксы и ники над головой
+  const players = show && cfg ? nearbyPlayers(cfg) : []
+  if (show && cfg!.hitboxes && !snap.screen && players.length) drawBoxes(players, cfg!)
+  else clearBoxes()
+  let tagsUsed = 0
+  if (show && cfg!.nametags && !snap.screen) {
+    const c = cfg!
+    for (const p of players) {
+      const top = p.b ? p.b[4] : p.p[1] + (p.c ? 1.5 : 1.8)
+      const pr = project(p.p[0], top + 0.35, p.p[2])
+      if (!pr) continue
+      const el = tagEl(tagsUsed++)
+      const html = `${p.i ? '<span class="dim">👁 </span>' : ''}${esc(p.n)}${c.nametagHealth ? hearts(p) : ''}${c.nametagDistance ? ` <span class="dim">${Math.round(p.d)}м</span>` : ''}`
+      const k = html + '|' + c.nametagStyle + (p.v ? '' : ' hid')
+      if (el.dataset.k !== k) {
+        el.innerHTML = html
+        el.className = `tag ${c.nametagStyle}${p.v ? '' : ' hid'}`
+        el.dataset.k = k
+      }
+      // размер — от настройки и расстояния, но не меньше читаемого
+      const scale = (c.nametagScale || 1) * Math.max(0.85, Math.min(1.25, 10 / Math.max(1, pr.depth)))
+      el.style.transform = `translate(${pr.sx}px, ${pr.sy}px) translate(-50%, -100%) scale(${scale.toFixed(3)})`
+      el.style.display = 'block'
+    }
+  }
+  for (let i = tagsUsed; i < tagPool.length; i++) tagPool[i].style.display = 'none'
+
   // --- панели HUD (перестраиваем только при изменениях)
   const parts: string[] = []
   if (show && !snap.screen) {
@@ -310,8 +472,15 @@ function render(): void {
         ? rows.map((g) => `<div class="row">${iconHtml(g.st, 18)}<span class="${g.st.g ? 'gold' : ''}">${esc(g.st.n)}${g.count > 1 ? ' ×' + g.count : ''}</span><span class="dim">${Math.round(g.d)}м${c.arrows ? ' ' + arrowTo(g.x, g.z) : ''}</span></div>`).join('')
         : `<div class="dim">ничего в радиусе ${c.radius} бл.</div>`)
     }
-    if (info.length || lootHtml) {
-      parts.push(`<div class="panel ${c.rightSide ? 'right' : 'left'}">${info.map((s) => `<div>${esc(s)}</div>`).join('')}${lootHtml}</div>`)
+    let playersHtml = ''
+    if (c.players && snap.pos) {
+      const rows = players.slice(0, c.maxLines)
+      playersHtml = `<div class="title">Игроки рядом: ${players.length}</div>` + (rows.length
+        ? rows.map((p) => `<div class="row"><span class="${p.v ? '' : 'warn'}">${esc(p.n)}${p.c ? ' <span class="dim">(присел)</span>' : ''}${p.i ? ' <span class="dim">(невидим)</span>' : ''}${p.s ? ' <span class="dim">(наблюдатель)</span>' : ''}</span>${hearts(p)}<span class="dim">${Math.round(p.d)}м${c.arrows ? ' ' + arrowTo(p.p[0], p.p[2]) : ''}</span></div>`).join('')
+        : `<div class="dim">никого в радиусе ${c.playerRadius} бл.</div>`)
+    }
+    if (info.length || lootHtml || playersHtml) {
+      parts.push(`<div class="panel ${c.rightSide ? 'right' : 'left'}">${info.map((s) => `<div>${esc(s)}</div>`).join('')}${lootHtml}${playersHtml}</div>`)
     }
     // броня — справа от хотбара, левая рука — слева
     const scale = snap.win && snap.win[2] ? (window.innerWidth / snap.win[2]) * (snap.win[4] || 2) : 2

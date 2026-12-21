@@ -323,6 +323,28 @@ export interface OverlayConfig {
   totemHp: number
   /** при TNT рядом — тотем и в правую руку */
   totemBoth: boolean
+  /** игроки рядом: список в панели и метки над игроками */
+  players: boolean
+  /** радиус поиска игроков, блоков */
+  playerRadius: number
+  /** ники, которые не показываются нигде (без учёта регистра) */
+  playerExclude: string[]
+  /** рамки хитбоксов других игроков */
+  hitboxes: boolean
+  /** цвет рамки, когда игрок виден */
+  hitboxColor: string
+  /** цвет рамки, когда игрок за непрозрачными блоками (ярче и заметнее) */
+  hitboxHiddenColor: string
+  /** непрозрачность 0.1–1 */
+  hitboxOpacity: number
+  /** яркость 0.5–2 */
+  hitboxBrightness: number
+  /** ники над игроками всегда (присед, невидимость, за стенами) */
+  nametags: boolean
+  nametagScale: number
+  nametagStyle: 'dark' | 'clear' | 'accent'
+  nametagHealth: boolean
+  nametagDistance: boolean
 }
 
 export interface ProxyConfig {

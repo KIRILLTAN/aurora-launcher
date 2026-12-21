@@ -46,7 +46,9 @@ const C = {
   MINECART_TNT: 'net.minecraft.world.entity.vehicle.MinecartTNT',
   CREEPER: 'net.minecraft.world.entity.monster.Creeper',
   END_CRYSTAL: 'net.minecraft.world.entity.boss.enderdragon.EndCrystal',
-  WARDEN: 'net.minecraft.world.entity.monster.warden.Warden'
+  WARDEN: 'net.minecraft.world.entity.monster.warden.Warden',
+  AABB: 'net.minecraft.world.phys.AABB',
+  DELTA: 'net.minecraft.client.DeltaTracker'
 }
 
 const NEEDS: Need[] = [
@@ -105,6 +107,21 @@ const NEEDS: Need[] = [
   { cls: C.WINDOW, name: 'getScreenHeight', argc: 0 },
   { cls: C.WINDOW, name: 'getGuiScale', argc: 0 },
   ...['HEAD', 'CHEST', 'LEGS', 'FEET'].map((n) => ({ cls: C.SLOT, name: n, field: true })),
+  // игроки рядом, хитбоксы и ники
+  { cls: C.ENTITY, name: 'getScoreboardName', argc: 0 },
+  { cls: C.ENTITY, name: 'getBoundingBox', argc: 0 },
+  { cls: C.ENTITY, name: 'getPosition', argc: 1 },
+  { cls: C.ENTITY, name: 'isCrouching', argc: 0 },
+  { cls: C.ENTITY, name: 'isInvisible', argc: 0 },
+  { cls: C.ENTITY, name: 'isSpectator', argc: 0 },
+  { cls: C.LIVING, name: 'hasLineOfSight', argc: 1 },
+  { cls: C.LIVING, name: 'canSee', argc: 1 },
+  { cls: C.LIVING, name: 'getAbsorptionAmount', argc: 0 },
+  ...['minX', 'minY', 'minZ', 'maxX', 'maxY', 'maxZ'].map((n) => ({ cls: C.AABB, name: n, field: true })),
+  { cls: C.MC, name: 'getFrameTime', argc: 0 },
+  { cls: C.MC, name: 'getTimer', argc: 0 },
+  { cls: C.MC, name: 'getDeltaTracker', argc: 0 },
+  { cls: C.DELTA, name: 'getGameTimeDeltaPartialTick', argc: 1 },
   // предмет в правой руке и автоподмена
   { cls: C.LIVING, name: 'getMainHandItem', argc: 0 },
   { cls: C.ITEM, name: 'getDescriptionId', argc: 0 },
@@ -270,7 +287,7 @@ function findLibrary(prefix: string[], fileRe: RegExp): string | null {
 export async function buildOverlayMappings(inst: Instance, v: ResolvedVersion): Promise<{ file: string; ns: Namespace } | null> {
   const ns = overlayNamespace(inst, v)
   if (!ns) return null
-  const out = path.join(ensureDir(path.join(dirs.cache(), 'overlay')), `${v.id}-${ns}-v9.tsv`)
+  const out = path.join(ensureDir(path.join(dirs.cache(), 'overlay')), `${v.id}-${ns}-v10.tsv`)
   if (exists(out)) return { file: out, ns }
 
   const lines: string[] = []

@@ -59,3 +59,14 @@ html, body {
 .bar i.warn { background: #ffd166; }
 .bar i.bad { background: #ff5c7a; }
 .mi.close { margin-top: 6px; border-top: 1px solid rgba(255, 255, 255, 0.12); color: #ffb4c2; }
+#boxes, #tags { position: fixed; inset: 0; }
+#boxes { width: 100%; height: 100%; }
+.tag {
+  position: absolute; left: 0; top: 0; display: none; will-change: transform; transform-origin: 50% 100%;
+  padding: 2px 8px; border-radius: 6px; white-space: nowrap; font-size: 13px; font-weight: 700; text-shadow: 0 1px 2px #000;
+}
+.tag.dark { background: rgba(10, 14, 34, 0.68); }
+.tag.clear { background: transparent; text-shadow: 0 1px 2px #000, 0 0 3px #000, 0 0 1px #000; }
+.tag.accent { background: rgba(10, 14, 34, 0.6); border: 1px solid rgba(56, 198, 255, 0.85); box-shadow: 0 0 8px rgba(56, 198, 255, 0.45); }
+.tag.hid { color: #ffd0da; }
+.tag.accent.hid { border-color: rgba(255, 61, 110, 0.9); box-shadow: 0 0 8px rgba(255, 61, 110, 0.5); }

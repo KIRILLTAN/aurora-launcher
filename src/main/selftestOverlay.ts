@@ -8,6 +8,7 @@ import { ensureInstalled, launchInstance, resolveJava, stopInstance, runningIds,
 import { loadVersionJson } from './minecraft/versions'
 import { TaskHandle } from './events'
 import { dirs, updateSettings } from './settings'
+import { DEFAULT_OVERLAY } from './overlay'
 import { overlayDiagnostics } from './overlay'
 import { setOfflineAccountSkin } from './auth/accounts'
 import { skinServerHits } from './auth/offlineSkins'
@@ -123,7 +124,7 @@ async function connectTest(name: string, loader: LoaderType, mc: string, acc: Ac
 export async function overlaySelfTest(acc: Account, outDir: string, log: Log, windowsOnly = false): Promise<void> {
   updateSettings({
     helperEnabled: true,
-    overlay: { loot: true, worldIcons: true, radius: 32, arrows: true, coords: true, fps: true, clock: true, armor: true, offhand: true, rightSide: false, maxLines: 8, borderless: true, autoRefill: false, emergencyTotem: false, totemHp: 0, totemBoth: true }
+    overlay: { ...DEFAULT_OVERLAY, players: true, hitboxes: true, nametags: true, loot: true, worldIcons: true, radius: 32, arrows: true, coords: true, fps: true, clock: true, armor: true, offhand: true, rightSide: false, maxLines: 8, borderless: true, autoRefill: false, emergencyTotem: false, totemHp: 0, totemBoth: true }
   })
 
   if (!windowsOnly) {
