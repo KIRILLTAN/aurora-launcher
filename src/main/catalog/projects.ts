@@ -1,6 +1,6 @@
 import fs from 'fs'
 import path from 'path'
-import type { Instance, InstallCompat, InstallResult, ProjectType } from '@shared/types'
+import type { GameEngine, Instance, InstallCompat, InstallResult, ProjectType } from '@shared/types'
 import { fetchJson, downloadFile, sha1File } from '../util/net'
 import { readJson, writeJson, safeJoin, ensureDir } from '../util/store'
 import { withCancellableTask, type TaskHandle } from '../events'
@@ -28,7 +28,8 @@ interface SourceEntry {
 }
 type SourceIndex = Partial<Record<ProjectType, Record<string, SourceEntry>>>
 
-const engineOf = (inst: Instance): 'java' | 'rust' => inst.engine || 'java'
+const engineOf = (inst: Instance): GameEngine => inst.engine || 'java'
+const HORIZON_HINT = 'Сборки Horizon ставят моды через свой каталог: вкладка «Horizon» в каталоге или «Моды» в сборке'
 
 export function projectDir(instanceId: string, type: ProjectType): string {
   return ensureDir(path.join(gameDir(instanceId), TYPE_DIR[type]))
@@ -200,7 +201,8 @@ function cfCompat(inst: Instance, type: ProjectType, mod: CfModInfo): { level: I
 
 /** Для окна «Куда установить»: все сборки с оценкой совместимости и отметкой «уже установлено». */
 export async function compatibility(source: 'modrinth' | 'curseforge', projectId: string, type: ProjectType): Promise<InstallCompat[]> {
-  const list = listInstances()
+  // у Horizon свой формат модов и своя проверка совместимости — эти сборки здесь не предлагаются
+  const list = listInstances().filter((i) => engineOf(i) !== 'horizon')
   if (source === 'modrinth') {
     const p = await modrinthProject(projectId)
     return Promise.all(
@@ -400,6 +402,7 @@ async function installCurseforge(inst: Instance, projectId: string, type: Projec
 
 export function installProject(source: 'modrinth' | 'curseforge', instanceId: string, projectId: string, type: ProjectType, opts: InstallOptions = {}): Promise<InstallResult> {
   const inst = getInstance(instanceId)
+  if (engineOf(inst) === 'horizon') return Promise.reject(new Error(HORIZON_HINT))
   return withCancellableTask(`Установка в «${inst.name}»`, (t) =>
     source === 'modrinth' ? installModrinth(inst, projectId, type, opts, t) : installCurseforge(inst, projectId, type, opts, t)
   )

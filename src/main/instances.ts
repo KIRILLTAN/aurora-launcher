@@ -4,6 +4,7 @@ import type { Instance } from '@shared/types'
 import { dirs } from './settings'
 import { readJson, writeJson, exists, ensureDir, uid, copyDir } from './util/store'
 import { emit, withTask, type TaskHandle } from './events'
+import { createHorizonInstance, deleteHorizonInstance, listHorizonInstances } from './minecraft/horizon'
 
 const META = 'aurora-instance.json'
 /** Папки удаляемых сборок: сначала переименовываем (мгновенно), потом стираем в фоне. */
@@ -13,7 +14,13 @@ export function instanceDir(id: string): string {
   return path.join(dirs.instances(), id)
 }
 
+/**
+ * Игровая папка сборки (миры, настройки, ресурспаки). У сборки Horizon она лежит в данных Horizon —
+ * общая с его собственным лаунчером, — в папке Aurora хранится только описание сборки.
+ */
 export function gameDir(id: string): string {
+  const meta = readJson<Instance | null>(path.join(instanceDir(id), META), null)
+  if (meta?.engine === 'horizon' && meta.horizon?.home) return ensureDir(meta.horizon.home)
   return ensureDir(path.join(instanceDir(id), '.minecraft'))
 }
 
@@ -158,7 +165,16 @@ export async function deleteInstance(id: string, isRunning: (id: string) => bool
   const dir = safeInstancePath(id)
   if (isRunning(id)) throw new Error('Сборка запущена — сначала закройте игру')
   if (!exists(path.join(dir, META))) throw new Error('Сборка не найдена')
-  const name = getInstance(id).name
+  const inst = getInstance(id)
+  const name = inst.name
+  if (inst.engine === 'horizon' && inst.horizon) {
+    // сначала сама сборка Horizon (уходит в корзину системы); если её уже удалили в лаунчере Horizon — пропускаем
+    const hid = inst.horizon.id
+    const known = await listHorizonInstances().catch((e) => {
+      throw new Error(`Не удалось связаться с лаунчером Horizon: ${(e as Error).message}`)
+    })
+    if (known.some((h) => h.id === hid)) await deleteHorizonInstance(hid)
+  }
   const trash = moveToTrash(dir, id)
   emit('instances:changed')
   // ошибки фона видны в панели задач; остатки дочистятся при следующем запуске
@@ -199,6 +215,13 @@ export function cleanupTrash(): void {
 
 export async function duplicateInstance(id: string): Promise<Instance> {
   const src = getInstance(id)
+  if (src.engine === 'horizon') {
+    // копию делает сам Horizon: миры, настройки и паки переносятся в его новую сборку
+    if (!src.horizon) throw new Error('Сборка Horizon не связана с данными Horizon')
+    const name = src.name + ' (копия)'
+    const h = await createHorizonInstance(name, src.horizon.id)
+    return createInstance({ ...src, name, horizon: h, lastPlayed: undefined, playTime: 0 })
+  }
   const copy = createInstance({ ...src, name: src.name + ' (копия)', lastPlayed: undefined, playTime: 0 })
   await copyDir(gameDir(id), gameDir(copy.id))
   return copy
@@ -211,6 +234,7 @@ export async function duplicateInstance(id: string): Promise<Instance> {
 export async function rustCopy(id: string): Promise<Instance> {
   const src = getInstance(id)
   if ((src.engine || 'java') === 'rust') throw new Error('Сборка уже на Rust-движке')
+  if (src.engine === 'horizon') throw new Error('Сборка Horizon уже на Rust — копия на Pomme из неё не делается')
   const copy = createInstance({
     name: src.name + ' (Rust)',
     mcVersion: src.mcVersion,

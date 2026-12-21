@@ -6,8 +6,10 @@ export interface Instance {
   mcVersion: string
   loader: LoaderType
   loaderVersion?: string
-  /** игровой движок: java (по умолчанию) или rust (клиент Pomme, только 1.20+) */
+  /** игровой движок: java (по умолчанию), rust (клиент Pomme, только 1.20+) или horizon (Horizon на Rust, со своими модами) */
   engine?: GameEngine
+  /** сборка Horizon, которой управляет эта сборка Aurora: id и игровая папка в данных Horizon */
+  horizon?: { id: string; home: string }
   /** id установленной версии (например fabric-loader-0.16.5-1.21.1) */
   versionId?: string
   /** при первом запуске скачать и проверить файлы версии заново */
@@ -39,6 +41,74 @@ export interface PommeInfo {
   version?: string
   /** версии Minecraft, на которые Pomme умеет заходить */
   versions: string[]
+}
+
+/** Движок Horizon на этом компьютере. */
+export interface HorizonInfo {
+  /** есть ли лаунчер Horizon для этой ОС и процессора */
+  supported: boolean
+  installed: boolean
+  version?: string
+  /** версия Minecraft, которую повторяет Horizon */
+  mcVersion: string
+  /** аккаунты Microsoft, вошедшие в Horizon */
+  accounts: { name: string; uuid: string; selected: boolean; status?: string }[]
+  /** есть ли среди них владелец Minecraft: Java Edition (без него Horizon не запускается) */
+  owner: boolean
+  /** вшит ли в эту сборку лаунчера вход Microsoft */
+  signInConfigured: boolean
+  /** установленные версии игры Horizon и готовы ли их ресурсы */
+  gameVersions: { tag: string; prepared: boolean; selected: boolean }[]
+  error?: string
+}
+
+export type HorizonKind = 'mod' | 'resource' | 'shader' | 'modpack' | 'datapack'
+export type HorizonSource = 'horizon' | 'modrinth' | 'curseforge'
+
+/** Проект в поиске модов Horizon. */
+export interface HorizonProject {
+  id: string
+  slug: string
+  title: string
+  summary: string
+  author: string
+  downloads: number
+  page?: string
+  license?: string
+  /** оценка Horizon: подходит ли проект (Works / Partly / Doesn't run…) */
+  support?: string
+  reason?: string
+  builtFor?: string
+  /** для модов реестра Horizon: подпись и что мод может делать */
+  about: string[]
+}
+
+/** Установленный в сборку Horizon проект (из `mods list`). */
+export interface HorizonMod {
+  source: HorizonSource
+  project: string
+  slug: string
+  title: string
+  kind: HorizonKind
+  number: string
+  file: string
+  page?: string
+  /** поставлен как зависимость другого */
+  dependency: boolean
+  /** для перенесённых Java-модов: насколько работает */
+  verdict?: string
+  /** что из Java-мода не перенеслось */
+  skipped: string[]
+  /** нативный Rust-мод (лаунчер Horizon собирает его перед игрой) */
+  native: boolean
+  /** включён ли мод; у ресурспаков и шейдеров нет переключателя */
+  enabled?: boolean
+}
+
+export interface HorizonModUpdate {
+  title: string
+  from: string
+  to: string
 }
 
 export type AccountType = 'microsoft' | 'offline' | 'elyby' | 'yggdrasil'
@@ -410,7 +480,7 @@ export interface MirrorHealth {
   error?: string
 }
 
-export type GameEngine = 'java' | 'rust'
+export type GameEngine = 'java' | 'rust' | 'horizon'
 export type ProjectType = 'mod' | 'resourcepack' | 'shader'
 
 /** Можно ли поставить проект из каталога в сборку. */

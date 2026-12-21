@@ -2,7 +2,7 @@ import { app, BrowserWindow, ipcMain, shell, dialog, nativeTheme, screen } from 
 import path from 'path'
 import fs from 'fs'
 import os from 'os'
-import type { Instance, Settings, CrashAnalysis, LoaderType, ModUpdate, ProjectType } from '@shared/types'
+import type { Instance, Settings, CrashAnalysis, LoaderType, ModUpdate, ProjectType, HorizonKind, HorizonSource } from '@shared/types'
 import { getSettings, updateSettings, publicSettings, dirs } from './settings'
 import * as instances from './instances'
 import * as accounts from './auth/accounts'
@@ -17,6 +17,7 @@ import { listVersions } from './minecraft/versions'
 import { listLoaderVersions } from './minecraft/loaders'
 import { launchInstance, stopInstance, runningIds, getLog, reinstallInstance, changeLoaderVersion } from './minecraft/launch'
 import { pommeInfo, isPommeVersion } from './minecraft/pomme'
+import * as horizon from './minecraft/horizon'
 import { askAi, aiStatus, buildPrompt } from './crash/ai'
 import { analyzeLastCrash } from './crash/analyzer'
 import { getRemoteInfo, initUpdater, checkForUpdates, installUpdate, getUpdateStatus } from './remote'
@@ -30,6 +31,13 @@ import * as importer from './importer'
 import { helperSupported } from './helper'
 
 let win: BrowserWindow | null = null
+
+/** Связка сборки Aurora со сборкой Horizon. */
+function horizonOf(id: string): { id: string; home: string } {
+  const inst = instances.getInstance(id)
+  if (inst.engine !== 'horizon' || !inst.horizon) throw new Error('Это не сборка Horizon')
+  return inst.horizon
+}
 
 function createWindow(): void {
   nativeTheme.themeSource = 'dark'
@@ -111,7 +119,17 @@ const handlers: Record<string, Handler> = {
   // сборки
   'instances:list': () => instances.listInstances(),
   'instances:get': (id: string) => instances.getInstance(id),
-  'instances:create': (data: Omit<Instance, 'id' | 'createdAt'>) => {
+  'instances:create': async (data: Omit<Instance, 'id' | 'createdAt'>) => {
+    if (data.engine === 'horizon') {
+      // сначала сборка в самом Horizon (общие с его лаунчером данные), потом её описание в Aurora
+      const name = data.name.trim() || 'Horizon'
+      const h = await withTask(`Создание сборки Horizon «${name}»`, async (t) => {
+        await horizon.ensureHorizon(t)
+        t.detail('Создание сборки в Horizon')
+        return horizon.createHorizonInstance(name)
+      })
+      data = { ...data, name, loader: 'vanilla', loaderVersion: undefined, mcVersion: horizon.horizonMcVersion(), horizon: h }
+    }
     if (data.engine === 'rust') {
       if (!pommeInfo().supported) throw new Error('Для этой системы нет сборки Pomme')
       if (!isPommeVersion(data.mcVersion)) throw new Error(`Pomme не поддерживает Minecraft ${data.mcVersion}`)
@@ -131,6 +149,30 @@ const handlers: Record<string, Handler> = {
     return instances.rustCopy(id)
   },
   'pomme:info': () => pommeInfo(),
+
+  // Horizon: управление его лаунчером
+  'horizon:info': () => horizon.horizonInfo(),
+  'horizon:download': () => withCancellableTask('Лаунчер Horizon', (t) => horizon.ensureHorizon(t, true)).then(() => horizon.horizonInfo()),
+  'horizon:signIn': () => withCancellableTask('Вход в Horizon (Microsoft)', (t) => horizon.horizonSignIn(t)),
+  'horizon:signOut': (uuid: string) => horizon.horizonSignOut(uuid),
+  'horizon:prepare': (update?: boolean) => withCancellableTask(update ? 'Обновление Horizon' : 'Подготовка Horizon', (t) => horizon.horizonPrepare(t, { update })),
+  'horizon:mods': (id: string) => {
+    const h = horizonOf(id)
+    return horizon.horizonMods(h.id, h.home)
+  },
+  'horizon:search': (text: string, kind: HorizonKind, source: HorizonSource, id?: string) => horizon.horizonSearch(text, kind, source, id ? horizonOf(id).id : undefined),
+  'horizon:install': (id: string, project: string, source: HorizonSource) => {
+    const inst = instances.getInstance(id)
+    const h = horizonOf(id)
+    return withCancellableTask(`Установка в «${inst.name}»`, (t) => horizon.horizonInstall(h.id, h.home, project, source, t))
+  },
+  'horizon:updates': (id: string) => horizon.horizonModUpdates(horizonOf(id).id),
+  'horizon:update': (id: string, project?: string) => {
+    const inst = instances.getInstance(id)
+    return withCancellableTask(`Обновление модов «${inst.name}»`, (t) => horizon.horizonUpdate(horizonOf(id).id, t, project))
+  },
+  'horizon:remove': (id: string, project: string) => horizon.horizonRemove(horizonOf(id).id, project),
+  'horizon:toggle': (id: string, project: string, on: boolean) => horizon.horizonToggle(horizonOf(id).id, project, on),
   'instances:delete': (id: string) => instances.deleteInstance(id, (x) => runningIds().includes(x)),
   'instances:duplicate': (id: string) => instances.duplicateInstance(id),
   'instances:openFolder': (id: string, sub?: string) => {
@@ -142,6 +184,7 @@ const handlers: Record<string, Handler> = {
   'instances:changeLoader': (id: string, version: string) => changeLoaderVersion(id, version),
   'instances:export': async (id: string) => {
     const inst = instances.getInstance(id)
+    if (inst.engine === 'horizon') throw new Error('Сборку Horizon нельзя выгрузить в .mrpack: моды Horizon — не моды Modrinth')
     const r = await dialog.showSaveDialog(win!, { defaultPath: `${inst.name}.mrpack`, filters: [{ name: 'Modrinth pack', extensions: ['mrpack'] }] })
     if (!r.canceled && r.filePath) await packs.exportInstance(id, r.filePath)
     return !r.canceled
