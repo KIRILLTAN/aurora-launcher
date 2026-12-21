@@ -19,7 +19,9 @@ import type {
   ModUpdate,
   WorldInfo,
   ScreenshotInfo,
-  ImportPreview
+  ImportPreview,
+  DownloadSource,
+  MirrorHealth
 } from '@shared/types'
 
 const call = <T,>(channel: string, ...args: unknown[]): Promise<T> => window.aurora.invoke(channel, ...args) as Promise<T>
@@ -110,6 +112,7 @@ export const api = {
   uploadSkin: (accountId: string, data: string, slim: boolean) => call('skins:uploadMs', accountId, data, slim),
   setOfflineSkin: (accountId: string, data: string, slim: boolean) => call('skins:setOffline', accountId, data, slim),
   netTest: () => call<{ name: string; ok: boolean; ms: number; error?: string }[]>('net:test'),
+  netSources: () => call<{ sources: DownloadSource[]; mirrors: Record<'MCIM' | 'BMCLAPI', MirrorHealth> }>('net:sources'),
   shaderStatus: (id: string) => call<{ supported: boolean; installed?: string; reason?: string }>('shaders:status', id),
   ensureShaders: (id: string) => call<string[]>('shaders:ensure', id),
   openSkinsFolder: () => call('skins:openFolder'),

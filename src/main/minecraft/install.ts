@@ -131,7 +131,7 @@ export async function installVersion(id: string, task?: TaskHandle, gameDir?: st
     concurrency: getSettings().concurrency,
     signal: task?.signal,
     verify,
-    onProgress: (done, total) => task?.update(0.05 + 0.9 * (total ? done / total : 1), `Загрузка файлов: ${done}/${total}`)
+    onProgress: (done, total, _b, src) => task?.update(0.05 + 0.9 * (total ? done / total : 1), `Загрузка файлов: ${done}/${total}${src}`)
   })
 
   // Для версии-наследника нужен свой jar с её id (требование Forge/NeoForge)

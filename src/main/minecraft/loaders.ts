@@ -165,7 +165,7 @@ async function installForgeLike(installer: string, mc: string, javaPath: () => P
   await downloadAll(items, {
     concurrency: getSettings().concurrency,
     signal: task?.signal,
-    onProgress: (d, t) => task?.update(0.5 + 0.2 * (t ? d / t : 1), `Библиотеки загрузчика: ${d}/${t}`)
+    onProgress: (d, t, _b, src) => task?.update(0.5 + 0.2 * (t ? d / t : 1), `Библиотеки загрузчика: ${d}/${t}${src}`)
   })
 
   // Процессоры

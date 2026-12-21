@@ -483,7 +483,7 @@ export function pullInstance(id: string): Promise<Instance> {
     await downloadAll(items, {
       concurrency: getSettings().concurrency,
       signal: t.signal,
-      onProgress: (d, n) => t.update(0.05 + 0.45 * (n ? d / n : 1), `Файлы: ${d}/${n}`)
+      onProgress: (d, n, _b, src) => t.update(0.05 + 0.45 * (n ? d / n : 1), `Файлы: ${d}/${n}${src}`)
     })
     for (const c of man.configs) {
       const dst = safeJoin(gdir, c.path)

@@ -66,7 +66,7 @@ async function installMrpack(file: string, task: TaskHandle, meta: Partial<Insta
     await downloadAll(items, {
       concurrency: getSettings().concurrency,
       signal: task.signal,
-      onProgress: (d, t) => task.update(0.05 + 0.4 * (t ? d / t : 1), `Моды и ресурсы: ${d}/${t}`)
+      onProgress: (d, t, _b, src) => task.update(0.05 + 0.4 * (t ? d / t : 1), `Моды и ресурсы: ${d}/${t}${src}`)
     })
     task.detail('Распаковка конфигов и файлов сборки')
     await extractDirs(file, ['overrides', 'client-overrides'], gdir, task.signal)
@@ -116,7 +116,7 @@ async function installCfZip(file: string, task: TaskHandle, meta: Partial<Instan
     await downloadAll(items, {
       concurrency: getSettings().concurrency,
       signal: task.signal,
-      onProgress: (d, t) => task.update(0.05 + 0.4 * (t ? d / t : 1), `Моды: ${d}/${t}`)
+      onProgress: (d, t, _b, src) => task.update(0.05 + 0.4 * (t ? d / t : 1), `Моды: ${d}/${t}${src}`)
     })
     task.detail('Распаковка конфигов и файлов сборки')
     await extractDirs(file, [man.overrides || 'overrides'], gdir, task.signal)

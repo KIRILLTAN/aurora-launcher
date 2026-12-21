@@ -19,7 +19,7 @@ import { askAi } from './crash/ai'
 import { getRemoteInfo, initUpdater, checkForUpdates, installUpdate, getUpdateStatus } from './remote'
 import { withTask, withCancellableTask, emit, cancelTask, setMainWindow } from './events'
 import { applyOverlayConfig, overlayIcon, shutdownOverlay } from './overlay'
-import { applyProxy, testConnection } from './util/net'
+import { applyProxy, testConnection, downloadSources } from './util/net'
 import { runSelfTest, runAutoTest } from './selftest'
 import * as sync from './sync'
 import * as features from './features'
@@ -224,6 +224,7 @@ const handlers: Record<string, Handler> = {
   'task:cancel': (id: string) => cancelTask(id),
   'overlay:icon': (id: string) => overlayIcon(id),
   'net:test': () => testConnection(),
+  'net:sources': () => downloadSources(),
   'shaders:status': (id: string) => features.shaderStatus(id),
   'shaders:ensure': (id: string) => features.ensureShaderSupport(id),
 

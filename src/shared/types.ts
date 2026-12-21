@@ -331,3 +331,19 @@ export interface ProxyConfig {
   /** передавать прокси игре (вход, скины, Realms) */
   game: boolean
 }
+
+/** Откуда лаунчер качал файлы: напрямую или через зеркало (Настройки → Сеть). */
+export interface DownloadSource {
+  host: string
+  via: 'direct' | 'mirror'
+  mirror?: 'MCIM' | 'BMCLAPI'
+  ok: number
+  fail: number
+  lastError?: string
+  at: number
+}
+export interface MirrorHealth {
+  ok: boolean | null
+  checkedAt: number
+  error?: string
+}

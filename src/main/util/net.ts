@@ -6,6 +6,7 @@ import { pipeline } from 'stream/promises'
 import { app, net, session } from 'electron'
 import { CancelledError, isCancel, throwIfAborted } from './cancel'
 import { getSettings } from '../settings'
+import type { DownloadSource, MirrorHealth } from '@shared/types'
 
 export const USER_AGENT = `KIRILLTAN/aurora-launcher/${app.getVersion()} (github.com/KIRILLTAN/aurora-launcher)`
 
@@ -34,34 +35,119 @@ export class HttpError extends Error {
  * работает даже без ключа), BMCLAPI (bmclapi2.bangbang93.com) — зеркало файлов Mojang,
  * Forge, NeoForge и Fabric. Режим «авто»: сначала прямой адрес, при ошибке или
  * таймауте — зеркало; хосты, которые не отвечали, дальше сразу идут через зеркало.
+ * Зеркала используются только для GET (по правилам MCIM запросы с телом идут в официальный API),
+ * перед использованием их доступность проверяется, неработающее зеркало пропускается.
  */
-const MIRRORS: [RegExp, string][] = [
-  [/^https:\/\/api\.modrinth\.com\//, 'https://mod.mcimirror.top/modrinth/'],
-  [/^https:\/\/cdn\.modrinth\.com\//, 'https://mod.mcimirror.top/'],
-  [/^https:\/\/api\.curseforge\.com\//, 'https://mod.mcimirror.top/curseforge/'],
-  [/^https:\/\/(?:edge|mediafilez)\.forgecdn\.net\//, 'https://mod.mcimirror.top/'],
-  [/^https:\/\/(?:piston-meta|piston-data|launchermeta|launcher)\.mojang\.com\//, 'https://bmclapi2.bangbang93.com/'],
-  [/^https:\/\/libraries\.minecraft\.net\//, 'https://bmclapi2.bangbang93.com/maven/'],
-  [/^https?:\/\/resources\.download\.minecraft\.net\//, 'https://bmclapi2.bangbang93.com/assets/'],
-  [/^https:\/\/maven\.minecraftforge\.net\//, 'https://bmclapi2.bangbang93.com/maven/'],
-  [/^https:\/\/maven\.neoforged\.net\/releases\//, 'https://bmclapi2.bangbang93.com/maven/'],
-  [/^https:\/\/meta\.fabricmc\.net\//, 'https://bmclapi2.bangbang93.com/fabric-meta/'],
-  [/^https:\/\/maven\.fabricmc\.net\//, 'https://bmclapi2.bangbang93.com/maven/'],
-  [/^https:\/\/authlib-injector\.yushi\.moe\//, 'https://bmclapi2.bangbang93.com/mirrors/authlib-injector/']
+interface MirrorRule {
+  re: RegExp
+  to: string
+  mirror: MirrorName
+}
+export type MirrorName = 'MCIM' | 'BMCLAPI'
+
+const MIRRORS: MirrorRule[] = [
+  { re: /^https:\/\/api\.modrinth\.com\/v2\//, to: 'https://mod.mcimirror.top/modrinth/v2/', mirror: 'MCIM' },
+  { re: /^https:\/\/cdn\.modrinth\.com\//, to: 'https://mod.mcimirror.top/', mirror: 'MCIM' },
+  { re: /^https:\/\/api\.curseforge\.com\/v1\//, to: 'https://mod.mcimirror.top/curseforge/v1/', mirror: 'MCIM' },
+  // mediafilez.forgecdn.net MCIM не зеркалирует — только edge
+  { re: /^https:\/\/edge\.forgecdn\.net\//, to: 'https://mod.mcimirror.top/', mirror: 'MCIM' },
+  { re: /^https:\/\/(?:piston-meta|piston-data|launchermeta|launcher)\.mojang\.com\//, to: 'https://bmclapi2.bangbang93.com/', mirror: 'BMCLAPI' },
+  { re: /^https:\/\/libraries\.minecraft\.net\//, to: 'https://bmclapi2.bangbang93.com/maven/', mirror: 'BMCLAPI' },
+  { re: /^https?:\/\/resources\.download\.minecraft\.net\//, to: 'https://bmclapi2.bangbang93.com/assets/', mirror: 'BMCLAPI' },
+  { re: /^https:\/\/maven\.minecraftforge\.net\//, to: 'https://bmclapi2.bangbang93.com/maven/', mirror: 'BMCLAPI' },
+  { re: /^https:\/\/maven\.neoforged\.net\/releases\//, to: 'https://bmclapi2.bangbang93.com/maven/', mirror: 'BMCLAPI' },
+  { re: /^https:\/\/meta\.fabricmc\.net\//, to: 'https://bmclapi2.bangbang93.com/fabric-meta/', mirror: 'BMCLAPI' },
+  { re: /^https:\/\/maven\.fabricmc\.net\//, to: 'https://bmclapi2.bangbang93.com/maven/', mirror: 'BMCLAPI' },
+  { re: /^https:\/\/authlib-injector\.yushi\.moe\//, to: 'https://bmclapi2.bangbang93.com/mirrors/authlib-injector/', mirror: 'BMCLAPI' }
 ]
+
+/** Адреса для проверки доступности зеркал (лёгкие ответы). */
+export const MIRROR_PROBES: Record<MirrorName, string> = {
+  MCIM: 'https://mod.mcimirror.top/modrinth/v2/tag/loader',
+  BMCLAPI: 'https://bmclapi2.bangbang93.com/mc/game/version_manifest_v2.json'
+}
 
 const badHosts = new Set<string>()
 
+/** Состояние зеркал: проверяется не чаще раза в 5 минут, ошибки загрузок помечают зеркало «упавшим». */
+const mirrorState: Record<MirrorName, { ok: boolean | null; checkedAt: number; error?: string }> = {
+  MCIM: { ok: null, checkedAt: 0 },
+  BMCLAPI: { ok: null, checkedAt: 0 }
+}
+const MIRROR_TTL = 5 * 60_000
+
 export function mirrorOf(url: string): string | null {
-  for (const [re, to] of MIRRORS) if (re.test(url)) return url.replace(re, to)
+  for (const r of MIRRORS) if (r.re.test(url)) return url.replace(r.re, r.to)
   return null
 }
 
-/** Порядок адресов с учётом настройки зеркал и «плохих» хостов. */
-export function candidates(url: string): string[] {
+function mirrorNameOf(url: string): MirrorName | null {
+  for (const r of MIRRORS) if (url.startsWith(r.to)) return r.mirror
+  return null
+}
+
+function mirrorUsable(name: MirrorName): boolean {
+  const st = mirrorState[name]
+  return st.ok !== false || Date.now() - st.checkedAt > MIRROR_TTL
+}
+
+function markMirror(name: MirrorName, ok: boolean, error?: string): void {
+  mirrorState[name] = { ok, checkedAt: Date.now(), error }
+}
+
+/** Проверка доступности одного зеркала (кэшируется на 5 минут). */
+export async function probeMirror(name: MirrorName, force = false): Promise<boolean> {
+  const st = mirrorState[name]
+  if (!force && st.ok !== null && Date.now() - st.checkedAt < MIRROR_TTL) return st.ok
+  try {
+    const res = await httpFetch(MIRROR_PROBES[name], { signal: AbortSignal.timeout(8000) })
+    markMirror(name, res.ok, res.ok ? undefined : `HTTP ${res.status}`)
+  } catch (e) {
+    markMirror(name, false, (e as Error).message)
+  }
+  return mirrorState[name].ok === true
+}
+
+/** Источники загрузки: какое зеркало/сервер отдавал файлы последним — для показа в интерфейсе. */
+type SourceInfo = DownloadSource
+const sources = new Map<string, SourceInfo>()
+
+function noteSource(original: string, used: string, ok: boolean, error?: string): void {
+  let host = ''
+  try {
+    host = new URL(original).host
+  } catch {
+    return
+  }
+  const mirror = used !== original ? mirrorNameOf(used) || undefined : undefined
+  const key = host + (mirror ? '@' + mirror : '')
+  const cur = sources.get(key) || { host, via: mirror ? 'mirror' : 'direct', mirror, ok: 0, fail: 0, at: 0 }
+  if (ok) cur.ok++
+  else {
+    cur.fail++
+    cur.lastError = error
+  }
+  cur.at = Date.now()
+  sources.set(key, cur)
+  if (mirror) {
+    if (ok) markMirror(mirror, true)
+    else if (cur.fail >= 3 && cur.fail > cur.ok) markMirror(mirror, false, error)
+  }
+}
+
+export function downloadSources(): { sources: SourceInfo[]; mirrors: Record<MirrorName, MirrorHealth> } {
+  return { sources: [...sources.values()].sort((a, b) => b.at - a.at).slice(0, 20), mirrors: { ...mirrorState } }
+}
+
+/** Порядок адресов с учётом настройки зеркал, состояния зеркал и «плохих» хостов. */
+export function candidates(url: string, method = 'GET'): string[] {
   const mode = getSettings().mirrors || 'auto'
+  if (mode === 'never' || (method !== 'GET' && method !== 'HEAD')) return [url]
   const mirror = mirrorOf(url)
-  if (!mirror || mode === 'never') return [url]
+  if (!mirror) return [url]
+  const name = mirrorNameOf(mirror) as MirrorName
+  // зеркало недавно не отвечало — сразу официальный источник (а не бесполезное ожидание)
+  if (!mirrorUsable(name)) return [url]
   if (mode === 'always') return [mirror, url]
   let host = ''
   try {
@@ -93,26 +179,62 @@ function withTimeout(signal: AbortSignal | null | undefined, ms: number): AbortS
 const retryable = (status: number): boolean => status === 403 || status === 429 || status === 451 || status >= 500
 
 async function request(url: string, init: RequestInit, timeout: number): Promise<Response> {
-  const list = candidates(url)
+  const list = candidates(url, (init.method || 'GET').toUpperCase())
   let lastErr: unknown
   for (let i = 0; i < list.length; i++) {
     const u = list[i]
     const isMirror = u !== url
+    const last = i === list.length - 1
     const headers = { ...(init.headers as Record<string, string> | undefined) }
     // ключ CurseForge не отправляем на сторонние зеркала
     if (isMirror) delete headers['x-api-key']
     try {
       const res = await httpFetch(u, { ...init, headers, signal: withTimeout(init.signal, timeout) })
-      if (res.ok || !retryable(res.status) || i === list.length - 1) return res
+      // ответ зеркала с ошибкой (404 — «ещё не проиндексировано») — идём к следующему источнику
+      if (res.ok || last || (!isMirror && !retryable(res.status))) {
+        noteSource(url, u, res.ok, res.ok ? undefined : `HTTP ${res.status}`)
+        return res
+      }
+      noteSource(url, u, false, `HTTP ${res.status}`)
       lastErr = new HttpError(res.status, `HTTP ${res.status} ${u}`)
       if (!isMirror) markBad(url)
     } catch (e) {
       if (init.signal?.aborted) throw new CancelledError()
       lastErr = e
+      noteSource(url, u, false, describeNetError(e))
       if (!isMirror) markBad(url)
     }
   }
-  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr))
+  throw new Error(`${describeNetError(lastErr)} (${list.map(sourceLabel).join(' → ')})`)
+}
+
+/** Человеческое описание сетевой ошибки. */
+export function describeNetError(e: unknown): string {
+  const msg = e instanceof Error ? e.message : String(e)
+  if (e instanceof HttpError) {
+    if (e.status === 403 || e.status === 451) return `Доступ запрещён (HTTP ${e.status}) — сайт может быть заблокирован, включите зеркала или VPN`
+    if (e.status === 404) return `Файл не найден (HTTP 404)`
+    if (e.status === 429) return 'Слишком много запросов (HTTP 429) — подождите минуту'
+    if (e.status >= 500) return `Сервер недоступен (HTTP ${e.status})`
+    return msg
+  }
+  if (/timeout|timed out|TimeoutError/i.test(msg) || (e as Error)?.name === 'TimeoutError') return 'Сервер не ответил вовремя'
+  if (/ERR_NAME_NOT_RESOLVED|ENOTFOUND/.test(msg)) return 'Адрес сервера не найден (DNS)'
+  if (/ERR_CONNECTION_(RESET|CLOSED|REFUSED)|ECONNRESET|ECONNREFUSED/.test(msg)) return 'Соединение сброшено — возможно, сайт заблокирован'
+  if (/ERR_PROXY|ERR_TUNNEL/.test(msg)) return 'Ошибка прокси/VPN — проверьте адрес и порт в настройках'
+  if (/ERR_INTERNET_DISCONNECTED/.test(msg)) return 'Нет подключения к интернету'
+  if (/ERR_CERT|certificate/i.test(msg)) return 'Ошибка сертификата — проверьте дату и время на компьютере'
+  return msg
+}
+
+function sourceLabel(u: string): string {
+  const m = mirrorNameOf(u)
+  if (m) return `зеркало ${m}`
+  try {
+    return new URL(u).host
+  } catch {
+    return u
+  }
 }
 
 export async function fetchJson<T>(url: string, init: RequestInit = {}): Promise<T> {
@@ -174,7 +296,7 @@ export function isPresent(item: DownloadItem): boolean {
   }
 }
 
-export async function downloadFile(item: DownloadItem, onBytes?: (n: number) => void, attempts = 3, signal?: AbortSignal): Promise<void> {
+export async function downloadFile(item: DownloadItem, onBytes?: (n: number) => void, attempts = 3, signal?: AbortSignal): Promise<string> {
   const base = [item.url, ...(item.mirrors || [])].filter(Boolean)
   const urls = [...new Set(base.flatMap((u) => candidates(u)))]
   const total = Math.max(attempts, urls.length + 1)
@@ -186,11 +308,20 @@ export async function downloadFile(item: DownloadItem, onBytes?: (n: number) => 
     let got = 0
     try {
       await fs.promises.mkdir(path.dirname(item.path), { recursive: true })
-      const res = await httpFetch(url, { signal })
+      // ждём заголовки не дольше 20 с, а при «зависшей» передаче (нет данных 30 с) — обрываем
+      const stall = new AbortController()
+      const connect = AbortSignal.timeout(20000)
+      const res = await httpFetch(url, { signal: AbortSignal.any([...(signal ? [signal] : []), stall.signal, connect]) }).catch((e) => {
+        if (connect.aborted && !signal?.aborted) throw new Error('Сервер не ответил вовремя')
+        throw e
+      })
       if (!res.ok || !res.body) throw new HttpError(res.status, `HTTP ${res.status} ${url}`)
+      let watchdog = setTimeout(() => stall.abort(), 30000)
       const hash = crypto.createHash('sha1')
       const counter = new Transform({
         transform(chunk: Buffer, _enc, cb) {
+          clearTimeout(watchdog)
+          watchdog = setTimeout(() => stall.abort(), 30000)
           hash.update(chunk)
           got += chunk.length
           try {
@@ -201,16 +332,25 @@ export async function downloadFile(item: DownloadItem, onBytes?: (n: number) => 
           cb(null, chunk)
         }
       })
-      await pipeline(Readable.fromWeb(res.body as never), counter, fs.createWriteStream(tmp), { signal })
+      try {
+        await pipeline(Readable.fromWeb(res.body as never), counter, fs.createWriteStream(tmp), { signal: AbortSignal.any([...(signal ? [signal] : []), stall.signal]) })
+      } catch (e) {
+        if (stall.signal.aborted && !signal?.aborted) throw new Error('Загрузка зависла (нет данных 30 с)')
+        throw e
+      } finally {
+        clearTimeout(watchdog)
+      }
       const digest = hash.digest('hex')
       if (item.sha1 && digest !== item.sha1.toLowerCase()) {
         fs.rmSync(tmp, { force: true })
         throw new Error(`Контрольная сумма не совпала: ${path.basename(item.path)}`)
       }
       fs.renameSync(tmp, item.path)
-      return
+      noteSource(item.url, url, true)
+      return url
     } catch (e) {
       lastErr = e
+      if (!(signal?.aborted || isCancel(e))) noteSource(item.url, url, false, describeNetError(e))
       fs.rmSync(tmp, { force: true })
       // откатываем счётчик байт, чтобы прогресс не «убегал» при повторе
       if (got) {
@@ -226,13 +366,13 @@ export async function downloadFile(item: DownloadItem, onBytes?: (n: number) => 
       await new Promise((r) => setTimeout(r, 300 * (i + 1)))
     }
   }
-  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr))
+  throw new Error(`${describeNetError(lastErr)} (источники: ${urls.map(sourceLabel).join(', ')})`)
 }
 
 /** Параллельная загрузка с общим прогрессом. Уже скачанные файлы пропускаются. */
 export async function downloadAll(
   items: DownloadItem[],
-  opts: { concurrency?: number; onProgress?: (done: number, total: number, bytes: number) => void; signal?: AbortSignal; verify?: boolean } = {}
+  opts: { concurrency?: number; onProgress?: (done: number, total: number, bytes: number, source: string) => void; signal?: AbortSignal; verify?: boolean } = {}
 ): Promise<void> {
   const seen = new Set<string>()
   const unique = items.filter((i) => {
@@ -250,23 +390,35 @@ export async function downloadAll(
     throwIfAborted(opts.signal)
     part.forEach((it, k) => !present[k] && queue.push(it))
   }
+  // перед большой загрузкой проверяем зеркала, через которые она может пойти (ответ кэшируется)
+  if ((getSettings().mirrors || 'auto') !== 'never') {
+    const used = new Set<MirrorName>()
+    for (const it of queue) {
+      const m = mirrorOf(it.url)
+      const name = m && mirrorNameOf(m)
+      if (name) used.add(name)
+    }
+    await Promise.all([...used].map((n) => probeMirror(n)))
+  }
   const total = queue.length
   let done = 0
   let bytes = 0
-  opts.onProgress?.(0, total, 0)
+  let source = ''
+  opts.onProgress?.(0, total, 0, source)
   const errors: string[] = []
   const worker = async (): Promise<void> => {
     for (;;) {
       const item = queue.shift()
       if (!item || opts.signal?.aborted) return
       try {
-        await downloadFile(item, (n) => (bytes += n), 3, opts.signal)
+        const used = await downloadFile(item, (n) => (bytes += n), 3, opts.signal)
+        source = mirrorNameOf(used) ? ` · через зеркало ${mirrorNameOf(used)}` : ''
       } catch (e) {
         if (isCancel(e)) return
         errors.push(`${path.basename(item.path)}: ${e instanceof Error ? e.message : e}`)
       }
       done++
-      opts.onProgress?.(done, total, bytes)
+      opts.onProgress?.(done, total, bytes, source)
     }
   }
   await Promise.all(Array.from({ length: Math.max(1, opts.concurrency || 8) }, worker))
@@ -298,21 +450,28 @@ export async function applyProxy(): Promise<void> {
 
 /** Проверка доступности сервисов (для кнопки «Проверить соединение»). */
 export async function testConnection(): Promise<{ name: string; ok: boolean; ms: number; error?: string }[]> {
-  const targets: [string, string][] = [
+  const targets: [string, string, MirrorName?][] = [
     ['Modrinth', 'https://api.modrinth.com/v2/tag/loader'],
-    ['Зеркало MCIM (Modrinth/CurseForge)', 'https://mod.mcimirror.top/modrinth/v2/tag/loader'],
+    ['CurseForge (файлы)', 'https://edge.forgecdn.net/'],
     ['Mojang', 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'],
-    ['Зеркало BMCLAPI (Mojang/Forge)', 'https://bmclapi2.bangbang93.com/mc/game/version_manifest_v2.json'],
+    ['Fabric', 'https://meta.fabricmc.net/v2/versions/loader'],
+    ['NeoForge', 'https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge'],
+    ['Зеркало MCIM (Modrinth/CurseForge)', MIRROR_PROBES.MCIM, 'MCIM'],
+    ['Зеркало BMCLAPI (Mojang/Forge/Fabric)', MIRROR_PROBES.BMCLAPI, 'BMCLAPI'],
     ['GitHub (обновления)', 'https://api.github.com/repos/KIRILLTAN/aurora-launcher']
   ]
   return Promise.all(
-    targets.map(async ([name, url]) => {
+    targets.map(async ([name, url, mirror]) => {
       const t = Date.now()
       try {
         const res = await httpFetch(url, { signal: AbortSignal.timeout(10000) })
-        return { name, ok: res.ok, ms: Date.now() - t, error: res.ok ? undefined : `HTTP ${res.status}` }
+        // для CDN без индексной страницы важен сам ответ сервера, а не код
+        const ok = res.ok || (url.endsWith('forgecdn.net/') && res.status < 500)
+        if (mirror) markMirror(mirror, ok, ok ? undefined : `HTTP ${res.status}`)
+        return { name, ok, ms: Date.now() - t, error: ok ? undefined : describeNetError(new HttpError(res.status, `HTTP ${res.status}`)) }
       } catch (e) {
-        return { name, ok: false, ms: Date.now() - t, error: (e as Error).message }
+        if (mirror) markMirror(mirror, false, (e as Error).message)
+        return { name, ok: false, ms: Date.now() - t, error: describeNetError(e) }
       }
     })
   )
