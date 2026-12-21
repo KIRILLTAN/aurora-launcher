@@ -170,6 +170,8 @@ function pickModrinthVersion(inst: Instance, type: ProjectType, versions: MrVers
     if (!shaderVers.length) return { level: 'no', reason: 'Шейдер не в формате OptiFine/Iris (например, только для Canvas)' }
     if (engineOf(inst) === 'java' && inst.loader === 'vanilla') return { level: 'no', reason: 'Для шейдеров нужна сборка Fabric/Quilt/NeoForge/Forge (лаунчер сам поставит Iris или Oculus)' }
     const v = shaderVers.find((x) => x.game_versions.includes(inst.mcVersion))
+    // Pomme переводит шейдеры OptiFine/Iris на Vulkan сам — работают не все
+    if (engineOf(inst) === 'rust') return { version: v || shaderVers[0], level: 'warn', reason: 'Pomme переводит шейдеры OptiFine/Iris на Vulkan — сложные паки могут работать не полностью' }
     // шейдерпаки обычно не привязаны к версии игры жёстко
     return v ? { version: v, level: 'ok' } : { version: shaderVers[0], level: 'warn', reason: `Автор не отметил Minecraft ${inst.mcVersion} — скорее всего заработает` }
   }

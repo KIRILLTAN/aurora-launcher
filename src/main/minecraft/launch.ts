@@ -19,6 +19,7 @@ import { asciiPath, prepareOverlay } from '../overlay'
 import { mainWindow } from '../events'
 import { autoPush } from '../sync'
 import { resolveVersion, rulesAllow, type Argument, type ResolvedVersion } from './versions'
+import { checkPomme, ensurePomme, isPommeVersion, pommeInfo } from './pomme'
 
 interface Running {
   proc: ChildProcess
@@ -26,7 +27,8 @@ interface Running {
   stoppedByUser?: boolean
   startedAt: number
   log: string[]
-  java: JavaInstall
+  /** чем запущена игра — для окна краша */
+  runtime: string
 }
 
 const running = new Map<string, Running>()
@@ -159,6 +161,7 @@ export async function launchInstance(id: string, accountId: string | undefined, 
   try {
     task.detail('Проверка аккаунта')
     const auth = await getLaunchAuth(accountId)
+    if ((inst.engine || 'java') === 'rust') return await launchRust(inst, auth, task, quickPlayServer)
 
     const v = await ensureInstalled(inst, task, !!inst.cleanInstall)
     if (inst.cleanInstall) {
@@ -275,76 +278,130 @@ export async function launchInstance(id: string, accountId: string | undefined, 
     )
 
     const proc = spawn(bin, args, { cwd: gdir, windowsHide: false, env: { ...process.env, JAVA_TOOL_OPTIONS: undefined } })
-    if (s.highPriority && proc.pid) {
-      try {
-        os.setPriority(proc.pid, os.constants.priority.PRIORITY_ABOVE_NORMAL)
-      } catch {
-        /* нет прав — играем с обычным приоритетом */
-      }
-    }
-    const r: Running = { proc, startedAt: Date.now(), log: [], java }
-    running.set(id, r)
-    emit('game:state', { instanceId: id, running: true })
-
-    // строки уходят в окно пачками раз в 150 мс: моды при загрузке пишут десятки тысяч строк
-    let outbox: GameLog[] = []
-    let flushTimer: NodeJS.Timeout | null = null
-    const flush = (): void => {
-      flushTimer = null
-      if (!outbox.length) return
-      emit('game:log', outbox)
-      outbox = []
-    }
-    const push = (line: string, level?: 'info' | 'warn' | 'error'): void => {
-      const clean = line.split(auth.accessToken).join(auth.accessToken === '0' ? '0' : '••••••')
-      r.log.push(clean)
-      if (r.log.length > 6000) r.log.splice(0, r.log.length - 5000)
-      out.write(clean + '\n')
-      outbox.push({ instanceId: id, line: clean, level })
-      if (outbox.length > 2000) outbox.splice(0, outbox.length - 2000)
-      if (!flushTimer) flushTimer = setTimeout(flush, 150)
-    }
-    const parse = createLogParser(push)
-    if (overlay.reason) push(`[Aurora] Помощник F6 не запущен: ${overlay.reason}`, 'warn')
-    proc.stdout?.setEncoding('utf8')
-    proc.stderr?.setEncoding('utf8')
-    proc.stdout?.on('data', parse)
-    proc.stderr?.on('data', (d: string) => d.split(/\r?\n/).filter(Boolean).forEach((l) => push(l, 'error')))
-    proc.on('error', (e) => push(`[Aurora] Не удалось запустить Java: ${e.message}`, 'error'))
-
+    watchGame(inst, proc, out, auth.accessToken, `Java ${java.version} (${java.path})`, overlay.reason ? [`[Aurora] Помощник F6 не запущен: ${overlay.reason}`] : [])
     task.done('Игра запущена')
-    proc.on('close', async (code) => {
-      if (flushTimer) clearTimeout(flushTimer)
-      flush()
-      out.end()
-      running.delete(id)
-      lastLogs.set(id, r.log)
-      const cur = getInstance(id)
-      cur.lastPlayed = Date.now()
-      cur.playTime = (cur.playTime || 0) + Math.round((Date.now() - r.startedAt) / 1000)
-      saveInstance(cur)
-      const crashed = !r.stoppedByUser && code !== 0 && code !== null && code !== 130 && code !== 143
-      const analysis = crashed ? await analyzeCrash(cur, code, r.log, r.startedAt).catch(() => null) : null
-      if (running.size === 0 || crashed) {
-        const main = mainWindow()
-        if (main) {
-          main.show()
-          if (crashed) main.focus()
-        }
-      }
-      emit('game:exit', { instanceId: id, code, analysis, java: `${java.version} (${java.path})` })
-      void autoPush(id)
-    })
   } catch (e) {
     task.fail(e)
     throw e
   }
 }
 
+/** Общая часть для Java и Rust: приоритет, лог в окно и файл, учёт времени, разбор краша. */
+function watchGame(inst: Instance, proc: ChildProcess, out: fs.WriteStream, token: string, runtime: string, notes: string[]): void {
+  const id = inst.id
+  const s = getSettings()
+  if (s.highPriority && proc.pid) {
+    try {
+      os.setPriority(proc.pid, os.constants.priority.PRIORITY_ABOVE_NORMAL)
+    } catch {
+      /* нет прав — играем с обычным приоритетом */
+    }
+  }
+  const r: Running = { proc, startedAt: Date.now(), log: [], runtime }
+  running.set(id, r)
+  emit('game:state', { instanceId: id, running: true })
+
+  // строки уходят в окно пачками раз в 150 мс: моды при загрузке пишут десятки тысяч строк
+  let outbox: GameLog[] = []
+  let flushTimer: NodeJS.Timeout | null = null
+  const flush = (): void => {
+    flushTimer = null
+    if (!outbox.length) return
+    emit('game:log', outbox)
+    outbox = []
+  }
+  const push = (line: string, level?: 'info' | 'warn' | 'error'): void => {
+    const clean = token && token !== '0' ? line.split(token).join('••••••') : line
+    r.log.push(clean)
+    if (r.log.length > 6000) r.log.splice(0, r.log.length - 5000)
+    out.write(clean + '\n')
+    outbox.push({ instanceId: id, line: clean, level })
+    if (outbox.length > 2000) outbox.splice(0, outbox.length - 2000)
+    if (!flushTimer) flushTimer = setTimeout(flush, 150)
+  }
+  const parse = createLogParser(push)
+  for (const n of notes) push(n, 'warn')
+  proc.stdout?.setEncoding('utf8')
+  proc.stderr?.setEncoding('utf8')
+  proc.stdout?.on('data', parse)
+  proc.stderr?.on('data', (d: string) => d.split(/\r?\n/).filter(Boolean).forEach((l) => push(l, 'error')))
+  proc.on('error', (e) => push(`[Aurora] Не удалось запустить игру: ${e.message}`, 'error'))
+
+  proc.on('close', async (code) => {
+    if (flushTimer) clearTimeout(flushTimer)
+    flush()
+    out.end()
+    running.delete(id)
+    lastLogs.set(id, r.log)
+    const cur = getInstance(id)
+    cur.lastPlayed = Date.now()
+    cur.playTime = (cur.playTime || 0) + Math.round((Date.now() - r.startedAt) / 1000)
+    saveInstance(cur)
+    const crashed = !r.stoppedByUser && code !== 0 && code !== null && code !== 130 && code !== 143
+    const analysis = crashed ? await analyzeCrash(cur, code, r.log, r.startedAt).catch(() => null) : null
+    if (running.size === 0 || crashed) {
+      const main = mainWindow()
+      if (main) {
+        main.show()
+        if (crashed) main.focus()
+      }
+    }
+    emit('game:exit', { instanceId: id, code, analysis, java: r.runtime })
+    void autoPush(id)
+  })
+}
+
+/**
+ * Запуск на Rust-движке Pomme: отдельная программа, своя папка сборки (миры, настройки, ресурспаки,
+ * шейдеры), общие с лаунчером ассеты Minecraft. Java, загрузчики, моды и помощник F6 здесь не участвуют.
+ */
+async function launchRust(inst: Instance, auth: Awaited<ReturnType<typeof getLaunchAuth>>, task: TaskHandle, quickPlayServer?: string): Promise<void> {
+  if (!isPommeVersion(inst.mcVersion)) throw new Error(`Pomme не поддерживает Minecraft ${inst.mcVersion}. Поддерживаются: ${pommeInfo().versions.join(', ')}`)
+  if (auth.injector || auth.account.type === 'elyby' || auth.account.type === 'yggdrasil') {
+    throw new Error('Pomme работает только с аккаунтом Microsoft или оффлайн-аккаунтом: Ely.by и свои серверы авторизации (authlib-injector) ему недоступны')
+  }
+  const bin = await ensurePomme(task)
+  task.detail('Проверка Pomme')
+  await checkPomme(bin)
+  if (!isPommeVersion(inst.mcVersion)) throw new Error(`Эта сборка Pomme не поддерживает Minecraft ${inst.mcVersion}. Поддерживаются: ${pommeInfo().versions.join(', ')}`)
+  const s = getSettings()
+  const gdir = gameDir(inst.id)
+  const args = [
+    '--version', inst.mcVersion,
+    '--username', auth.name,
+    '--uuid', auth.uuid,
+    '--game-dir', gdir,
+    // ассеты Minecraft общие с Java-сборками, свои файлы Pomme — отдельно
+    '--assets-dir', dirs.assets(),
+    '--versions-dir', ensureDir(path.join(dirs.root(), 'engines', 'pomme', 'versions')),
+    '--width', String(inst.width || s.width),
+    '--height', String(inst.height || s.height),
+    // за обновлениями Pomme следит лаунчер
+    '--launch-token', 'aurora-launcher'
+  ]
+  if (auth.accessToken && auth.accessToken !== '0') args.push('--access-token', auth.accessToken)
+  if (quickPlayServer) args.push('--quick-access-multiplayer', quickPlayServer)
+  task.update(1, 'Игра запускается')
+  const logFile = path.join(ensureDir(path.join(gdir, 'logs')), 'aurora-launcher.log')
+  const out = fs.createWriteStream(logFile)
+  const masked = args.map((a) => (a === auth.accessToken && a !== '0' ? '••••••' : a))
+  const info = pommeInfo()
+  out.write(`Aurora Launcher ${app.getVersion()} | ${inst.name} | Pomme ${info.version} | Minecraft ${inst.mcVersion}\n${bin} ${masked.join(' ')}\n\n`)
+  const proc = spawn(bin, args, { cwd: gdir, windowsHide: false })
+  watchGame(inst, proc, out, auth.accessToken, `Rust-движок Pomme ${info.version}`, inst.jvmArgs || inst.gameArgs ? ['[Aurora] Аргументы JVM и игры для Pomme не применяются'] : [])
+  task.done('Игра запущена')
+}
+
 export async function reinstallInstance(id: string): Promise<void> {
   const inst = getInstance(id)
   const task = new TaskHandle(`Переустановка «${inst.name}»`, true)
   try {
+    if ((inst.engine || 'java') === 'rust') {
+      // для Rust-сборки — заново проверить и скачать Pomme
+      await ensurePomme(task, true)
+      task.done()
+      return
+    }
     if (inst.versionId) fs.rmSync(path.join(dirs.versions(), inst.versionId, 'natives'), { recursive: true, force: true })
     await ensureInstalled(inst, task, true)
     task.done()

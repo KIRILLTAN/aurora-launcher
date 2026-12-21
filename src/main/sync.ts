@@ -491,7 +491,8 @@ export function pullInstance(id: string): Promise<Instance> {
       fs.writeFileSync(dst, Buffer.from(c.data, 'base64'))
     }
     t.detail('Установка Minecraft и загрузчика')
-    await ensureInstalled(getInstance(id), t)
+    // Rust-движок (Pomme) скачается при первом запуске
+    if ((getInstance(id).engine || 'java') === 'java') await ensureInstalled(getInstance(id), t)
     inst = saveInstance({ ...getInstance(id), syncedAt: man.updatedAt })
     t.done(missing.length ? `Не удалось перенести: ${missing.join(', ')}` : 'Сборка перенесена 1 в 1')
     return inst

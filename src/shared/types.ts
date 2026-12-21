@@ -31,6 +31,16 @@ export interface Instance {
   syncedAt?: number
 }
 
+/** Rust-движок Pomme на этом компьютере. */
+export interface PommeInfo {
+  /** есть ли сборка Pomme для этой ОС и процессора */
+  supported: boolean
+  installed: boolean
+  version?: string
+  /** версии Minecraft, на которые Pomme умеет заходить */
+  versions: string[]
+}
+
 export type AccountType = 'microsoft' | 'offline' | 'elyby' | 'yggdrasil'
 
 export interface Account {

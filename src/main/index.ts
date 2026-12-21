@@ -16,6 +16,7 @@ import { installProject, compatibility, type InstallOptions } from './catalog/pr
 import { listVersions } from './minecraft/versions'
 import { listLoaderVersions } from './minecraft/loaders'
 import { launchInstance, stopInstance, runningIds, getLog, reinstallInstance, changeLoaderVersion } from './minecraft/launch'
+import { pommeInfo, isPommeVersion } from './minecraft/pomme'
 import { askAi, aiStatus, buildPrompt } from './crash/ai'
 import { analyzeLastCrash } from './crash/analyzer'
 import { getRemoteInfo, initUpdater, checkForUpdates, installUpdate, getUpdateStatus } from './remote'
@@ -111,11 +112,25 @@ const handlers: Record<string, Handler> = {
   'instances:list': () => instances.listInstances(),
   'instances:get': (id: string) => instances.getInstance(id),
   'instances:create': (data: Omit<Instance, 'id' | 'createdAt'>) => {
+    if (data.engine === 'rust') {
+      if (!pommeInfo().supported) throw new Error('Для этой системы нет сборки Pomme')
+      if (!isPommeVersion(data.mcVersion)) throw new Error(`Pomme не поддерживает Minecraft ${data.mcVersion}`)
+      data = { ...data, loader: 'vanilla', loaderVersion: undefined }
+    }
     const inst = instances.createInstance(data)
     updateSettings({ selectedInstance: inst.id })
     return inst
   },
-  'instances:update': (id: string, patch: Partial<Instance>) => instances.updateInstance(id, patch),
+  'instances:update': (id: string, patch: Partial<Instance>) => {
+    // движок не меняется у готовой сборки: миры Java и Pomme несовместимы (для этого есть «Копия на Rust»)
+    if (patch.engine !== undefined && patch.engine !== (instances.getInstance(id).engine || 'java')) throw new Error('Движок сборки нельзя сменить — создайте копию на другом движке')
+    return instances.updateInstance(id, patch)
+  },
+  'instances:rustCopy': (id: string) => {
+    if (!isPommeVersion(instances.getInstance(id).mcVersion)) throw new Error('Pomme не поддерживает эту версию Minecraft')
+    return instances.rustCopy(id)
+  },
+  'pomme:info': () => pommeInfo(),
   'instances:delete': (id: string) => instances.deleteInstance(id, (x) => runningIds().includes(x)),
   'instances:duplicate': (id: string) => instances.duplicateInstance(id),
   'instances:openFolder': (id: string, sub?: string) => {

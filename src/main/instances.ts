@@ -203,3 +203,27 @@ export async function duplicateInstance(id: string): Promise<Instance> {
   await copyDir(gameDir(id), gameDir(copy.id))
   return copy
 }
+
+/**
+ * Копия сборки на Rust-движке Pomme: ресурспаки и шейдеры переносятся, миры — нет
+ * (у Pomme свой формат мира, открывать в нём миры Java нельзя). Исходная сборка не меняется.
+ */
+export async function rustCopy(id: string): Promise<Instance> {
+  const src = getInstance(id)
+  if ((src.engine || 'java') === 'rust') throw new Error('Сборка уже на Rust-движке')
+  const copy = createInstance({
+    name: src.name + ' (Rust)',
+    mcVersion: src.mcVersion,
+    loader: 'vanilla',
+    engine: 'rust',
+    icon: src.icon,
+    group: src.group,
+    width: src.width,
+    height: src.height
+  })
+  for (const sub of ['resourcepacks', 'shaderpacks']) {
+    const from = path.join(gameDir(id), sub)
+    if (exists(from)) await copyDir(from, path.join(gameDir(copy.id), sub))
+  }
+  return copy
+}
