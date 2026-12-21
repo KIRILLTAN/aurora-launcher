@@ -59,7 +59,9 @@ export interface Settings {
   curseforgeKey: string
   anthropicKey: string
   aiEnabled: boolean
-  accent: 'aurora' | 'emerald' | 'violet' | 'sunset' | 'ice'
+  accent: AccentId
+  /** свои цвета (accent = 'custom'); пусто — стандартная тема */
+  theme?: CustomTheme
   selectedAccount?: string
   selectedInstance?: string
   autoUpdate: boolean
@@ -370,4 +372,18 @@ export interface InstallResult {
   skipped: string[]
   replaced: string[]
   warnings: string[]
+}
+
+export type AccentId = 'aurora' | 'emerald' | 'violet' | 'sunset' | 'ice' | 'ocean' | 'rose' | 'forest' | 'gold' | 'crimson' | 'mono' | 'custom'
+
+/** Свои цвета интерфейса (#rrggbb). */
+export interface CustomTheme {
+  a1: string
+  a2: string
+  a3: string
+  bg: string
+  panel: string
+  border: string
+  button: string
+  highlight: string
 }

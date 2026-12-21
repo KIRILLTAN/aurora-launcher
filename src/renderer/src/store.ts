@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { Account, CrashAnalysis, Instance, Task, UpdateStatus, GameLog, SyncStatus, SyncRemoteInstance, ImportPreview } from '@shared/types'
 import { api, type PublicSettings } from './api'
+import { applyCustomTheme, sanitizeTheme } from './theme'
 
 export type Page = 'home' | 'library' | 'instance' | 'catalog' | 'accounts' | 'java' | 'skins' | 'settings'
 
@@ -114,6 +115,7 @@ export const useStore = create<State>((set, get) => ({
 function applyTheme(s: PublicSettings): void {
   const root = document.documentElement
   root.dataset.accent = s.accent
+  applyCustomTheme(root, s.accent === 'custom' ? sanitizeTheme(s.theme) : null)
   root.classList.toggle('reduced-effects', s.animations === 'reduced')
 }
 

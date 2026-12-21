@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { FolderOpen, Github, RefreshCw, KeyRound, Sparkles, MemoryStick, Palette, Rocket, ExternalLink, Keyboard } from 'lucide-react'
-import type { Settings, OverlayConfig } from '@shared/types'
+import type { Settings, OverlayConfig, CustomTheme } from '@shared/types'
+import { applyCustomTheme, sanitizeTheme } from '../theme'
 import { NetworkCard } from '../components/Network'
 import { api } from '../api'
 import { useStore } from '../store'
@@ -11,8 +12,59 @@ const ACCENTS: { id: Settings['accent']; label: string; grad: string }[] = [
   { id: 'emerald', label: 'Изумруд', grad: 'linear-gradient(135deg,#6ee7b7,#10b981,#22d3ee)' },
   { id: 'violet', label: 'Фиалка', grad: 'linear-gradient(135deg,#f0abfc,#a855f7,#6366f1)' },
   { id: 'sunset', label: 'Закат', grad: 'linear-gradient(135deg,#fde047,#fb923c,#f43f5e)' },
-  { id: 'ice', label: 'Лёд', grad: 'linear-gradient(135deg,#e0f2fe,#7dd3fc,#818cf8)' }
+  { id: 'ice', label: 'Лёд', grad: 'linear-gradient(135deg,#e0f2fe,#7dd3fc,#818cf8)' },
+  { id: 'ocean', label: 'Океан', grad: 'linear-gradient(135deg,#5eead4,#0ea5e9,#2563eb)' },
+  { id: 'rose', label: 'Роза', grad: 'linear-gradient(135deg,#fda4af,#f472b6,#c084fc)' },
+  { id: 'forest', label: 'Лес', grad: 'linear-gradient(135deg,#bef264,#4ade80,#14b8a6)' },
+  { id: 'gold', label: 'Золото', grad: 'linear-gradient(135deg,#fef08a,#fbbf24,#f97316)' },
+  { id: 'crimson', label: 'Багрянец', grad: 'linear-gradient(135deg,#fca5a5,#ef4444,#be123c)' },
+  { id: 'mono', label: 'Графит', grad: 'linear-gradient(135deg,#f8fafc,#cbd5e1,#94a3b8)' }
 ]
+
+const THEME_FIELDS: [keyof CustomTheme, string][] = [
+  ['a1', 'Акцент 1'],
+  ['a2', 'Акцент 2'],
+  ['a3', 'Акцент 3'],
+  ['button', 'Кнопки'],
+  ['highlight', 'Выделение'],
+  ['bg', 'Фон'],
+  ['panel', 'Панели'],
+  ['border', 'Рамки']
+]
+
+/** Свои цвета: предпросмотр сразу, сохранение — после паузы, чтобы не писать файл на каждое движение. */
+function CustomThemeEditor({ theme, onSave }: { theme?: CustomTheme; onSave: (t: CustomTheme) => void }) {
+  const [t, setT] = useState<CustomTheme>(sanitizeTheme(theme))
+  const timer = useRef<ReturnType<typeof setTimeout>>()
+  const change = (k: keyof CustomTheme, v: string): void => {
+    const next = { ...t, [k]: v }
+    setT(next)
+    applyCustomTheme(document.documentElement, sanitizeTheme(next))
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => onSave(sanitizeTheme(next)), 450)
+  }
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const fixedBg = sanitizeTheme(t).bg !== t.bg.toLowerCase() || sanitizeTheme(t).panel !== t.panel.toLowerCase()
+  return (
+    <div className="col" style={{ gap: 10, marginTop: 12 }}>
+      <div className="theme-colors">
+        {THEME_FIELDS.map(([k, label]) => (
+          <label key={k}>
+            {label}
+            <input type="color" value={t[k]} onChange={(e) => change(k, e.target.value)} />
+          </label>
+        ))}
+      </div>
+      {fixedBg && <span className="small muted">Фон и панели автоматически затемнены, чтобы текст оставался читаемым.</span>}
+      <div className="theme-preview">
+        <button className="btn primary sm">Кнопка</button>
+        <button className="btn sm">Обычная</button>
+        <span className="chip accent">Выделение</span>
+        <span className="grad-text" style={{ fontWeight: 700 }}>Акцент</span>
+      </div>
+    </div>
+  )
+}
 
 const OVERLAY_TOGGLES: [keyof OverlayConfig, string][] = [
   ['loot', 'Лут списком'],
@@ -64,14 +116,28 @@ export default function SettingsPage() {
       <div className="grid two">
         <div className="card pad">
           <h3 className="row"><Palette size={17} /> Оформление</h3>
-          <div className="row" style={{ gap: 14 }}>
+          <div className="row wrap" style={{ gap: 14 }}>
             {ACCENTS.map((a) => (
-              <div key={a.id} className="col" style={{ alignItems: 'center', gap: 6 }}>
+              <div key={a.id} className="col" style={{ alignItems: 'center', gap: 6, width: 58 }}>
                 <div className={`accent-dot ${settings.accent === a.id ? 'active' : ''}`} style={{ background: a.grad }} onClick={() => patch({ accent: a.id })} />
                 <span className="small muted">{a.label}</span>
               </div>
             ))}
+            <div className="col" style={{ alignItems: 'center', gap: 6, width: 58 }}>
+              <div
+                className={`accent-dot ${settings.accent === 'custom' ? 'active' : ''}`}
+                style={{ background: 'conic-gradient(#f43f5e,#fbbf24,#4ade80,#38c6ff,#a477ff,#f43f5e)' }}
+                onClick={() => patch({ accent: 'custom', theme: settings.theme || sanitizeTheme(undefined) })}
+              />
+              <span className="small muted">Свои</span>
+            </div>
           </div>
+          {settings.accent === 'custom' && <CustomThemeEditor theme={settings.theme} onSave={(theme) => void patch({ theme })} />}
+          {settings.accent !== 'aurora' && (
+            <button className="btn ghost sm" style={{ marginTop: 10 }} onClick={() => patch({ accent: 'aurora' })}>
+              Вернуть стандартную тему
+            </button>
+          )}
           <div className="divider" />
           <h3 className="row"><Keyboard size={17} /> Кастомный помощник в игре</h3>
           <div className="setting-row">
