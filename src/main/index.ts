@@ -16,7 +16,8 @@ import { installProject, compatibility, type InstallOptions } from './catalog/pr
 import { listVersions } from './minecraft/versions'
 import { listLoaderVersions } from './minecraft/loaders'
 import { launchInstance, stopInstance, runningIds, getLog, reinstallInstance, changeLoaderVersion } from './minecraft/launch'
-import { askAi } from './crash/ai'
+import { askAi, aiStatus, buildPrompt } from './crash/ai'
+import { analyzeLastCrash } from './crash/analyzer'
 import { getRemoteInfo, initUpdater, checkForUpdates, installUpdate, getUpdateStatus } from './remote'
 import { withTask, withCancellableTask, emit, cancelTask, setMainWindow } from './events'
 import { applyOverlayConfig, overlayIcon, shutdownOverlay } from './overlay'
@@ -93,6 +94,7 @@ const handlers: Record<string, Handler> = {
     const p = { ...patch }
     if (p.anthropicKey?.startsWith('••••')) delete p.anthropicKey
     if (p.curseforgeKey?.startsWith('••••')) delete p.curseforgeKey
+    if (p.llm7Key?.startsWith('••••')) delete p.llm7Key
     if (p.proxy?.pass === '••••') p.proxy = { ...p.proxy, pass: getSettings().proxy?.pass }
     delete p.githubRepo
     updateSettings(p)
@@ -141,7 +143,10 @@ const handlers: Record<string, Handler> = {
   'game:stop': (id: string) => stopInstance(id),
   'game:running': () => runningIds(),
   'game:log': (id: string) => getLog(id),
-  'crash:ai': (instanceId: string, analysis: CrashAnalysis, javaInfo: string) => askAi(instances.getInstance(instanceId), analysis, javaInfo),
+  'crash:ai': (instanceId: string, analysis: CrashAnalysis, javaInfo: string, consent?: boolean) => askAi(instances.getInstance(instanceId), analysis, javaInfo, !!consent),
+  'crash:aiPreview': async (instanceId: string, analysis: CrashAnalysis, javaInfo: string) => buildPrompt(instances.getInstance(instanceId), analysis, javaInfo, getSettings().aiProvider || 'llm7'),
+  'crash:aiStatus': () => aiStatus(),
+  'crash:analyzeLast': (instanceId: string) => analyzeLastCrash(instances.getInstance(instanceId)),
 
   // моды
   'mods:list': (id: string) => mods.listMods(id),

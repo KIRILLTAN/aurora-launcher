@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { FolderOpen, RefreshCw, KeyRound, Sparkles, MemoryStick, Palette, Rocket, ExternalLink, Keyboard, X } from 'lucide-react'
-import type { Settings, OverlayConfig, CustomTheme } from '@shared/types'
+import type { Settings, OverlayConfig, CustomTheme, AiProvider, AiStatus } from '@shared/types'
 import { applyCustomTheme, sanitizeTheme } from '../theme'
 import { NetworkCard } from '../components/Network'
 import { api } from '../api'
 import { useStore } from '../store'
-import { Switch, GithubIcon } from '../components/ui'
+import { Switch, GithubIcon, Spinner } from '../components/ui'
 
 const ACCENTS: { id: Settings['accent']; label: string; grad: string }[] = [
   { id: 'aurora', label: 'Аврора', grad: 'linear-gradient(135deg,#3dffb0,#38c6ff,#a477ff)' },
@@ -196,6 +196,110 @@ function PlayersHelper({ overlay, save }: { overlay: OverlayConfig; save: (p: Pa
         )}
       </div>
     </div>
+  )
+}
+
+const AI_PROVIDERS: { id: AiProvider; title: string; text: string }[] = [
+  { id: 'llm7', title: 'LLM7', text: 'Облако, бесплатно и без регистрации. Есть дневной лимит' },
+  { id: 'ollama', title: 'Ollama', text: 'Нейросеть на вашем ПК: ничего не уходит в интернет' },
+  { id: 'claude', title: 'Claude', text: 'Самый точный разбор, нужен свой ключ Anthropic' }
+]
+
+/** Настройки ИИ-разбора крашей: выбор нейросети, ключи, согласие на отправку. */
+function AiSettings({ settings, patch }: { settings: Settings & { hasAnthropicKey?: boolean }; patch: (p: Partial<Settings>) => Promise<void> }) {
+  const { toast } = useStore()
+  const [status, setStatus] = useState<AiStatus>()
+  const [checking, setChecking] = useState(false)
+  const [aiKey, setAiKey] = useState('')
+  const [llmKey, setLlmKey] = useState('')
+  const [url, setUrl] = useState(settings.ollamaUrl)
+  const provider = settings.aiProvider || 'llm7'
+  const check = async (): Promise<void> => {
+    setChecking(true)
+    try {
+      setStatus(await api.aiStatus())
+    } finally {
+      setChecking(false)
+    }
+  }
+  useEffect(() => {
+    void check()
+  }, [provider, settings.ollamaUrl, settings.aiEnabled, settings.hasAnthropicKey])
+  return (
+    <>
+      <h3 className="row"><Sparkles size={17} /> ИИ-анализ крашей</h3>
+      <div className="small muted" style={{ marginBottom: 12 }}>
+        Встроенный анализатор работает всегда и без интернета. ИИ даёт подробный разбор, когда вы нажмёте «Спросить ИИ» в окне краша. В облако (LLM7, Claude) лог уходит только с вашего согласия и без имени пользователя, ника, токенов и IP.
+      </div>
+      <div className="setting-row">
+        <div className="text">
+          <b>Включить ИИ-разбор</b>
+          <span>{status ? (status.ready ? `Готово: ${status.label}${status.model ? ' · ' + status.model : ''}` : status.problem) : 'Проверяю…'}</span>
+        </div>
+        <Switch on={settings.aiEnabled} onChange={(v) => patch({ aiEnabled: v })} />
+      </div>
+      <div className="grid" style={{ gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginBottom: 10 }}>
+        {AI_PROVIDERS.map((p) => (
+          <div key={p.id} className={`version-opt ${provider === p.id ? 'active' : ''}`} style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 4, border: '1px solid var(--border)' }} onClick={() => patch({ aiProvider: p.id })}>
+            <b>{p.title}</b>
+            <span className="small muted">{p.text}</span>
+          </div>
+        ))}
+      </div>
+      {provider === 'llm7' && (
+        <>
+          <div className="small muted" style={{ marginBottom: 6 }}>Токен не обязателен. С бесплатным токеном с сайта LLM7 лимит выше. {settings.llm7Key ? 'Сохранён: ' + settings.llm7Key : ''}</div>
+          <div className="row">
+            <input className="input mono" type="password" placeholder="Токен LLM7 (необязательно)" value={llmKey} onChange={(e) => setLlmKey(e.target.value)} />
+            <button className="btn primary" disabled={!llmKey} onClick={async () => { await patch({ llm7Key: llmKey.trim() }); setLlmKey(''); toast('Токен LLM7 сохранён', 'success') }}>Сохранить</button>
+            {settings.llm7Key && <button className="btn ghost" onClick={() => patch({ llm7Key: '' })}>Убрать</button>}
+          </div>
+          <button className="btn ghost sm" style={{ marginTop: 8 }} onClick={() => api.openUrl('https://token.llm7.io/')}><ExternalLink size={13} /> Получить токен LLM7</button>
+        </>
+      )}
+      {provider === 'ollama' && (
+        <>
+          <div className="row" style={{ marginBottom: 8 }}>
+            <input className="input mono" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://127.0.0.1:11434" />
+            <button className="btn" disabled={url === settings.ollamaUrl} onClick={() => patch({ ollamaUrl: url.trim() || 'http://127.0.0.1:11434' })}>Сохранить</button>
+            <button className="btn icon" title="Проверить" disabled={checking} onClick={check}>{checking ? <Spinner /> : <RefreshCw size={15} />}</button>
+          </div>
+          {status?.models && status.models.length > 0 && (
+            <div className="setting-row">
+              <div className="text">
+                <b>Модель</b>
+                <span>Чем больше модель, тем точнее разбор и тем дольше ответ</span>
+              </div>
+              <select className="select" style={{ width: 220 }} value={status.model} onChange={(e) => patch({ ollamaModel: e.target.value })}>
+                {status.models.map((m) => <option key={m} value={m}>{m}</option>)}
+              </select>
+            </div>
+          )}
+          <button className="btn ghost sm" onClick={() => api.openUrl('https://ollama.com/download')}><ExternalLink size={13} /> Скачать Ollama</button>
+        </>
+      )}
+      {provider === 'claude' && (
+        <>
+          <div className="small muted" style={{ marginBottom: 6 }}>{settings.hasAnthropicKey ? 'Ключ сохранён: ' + settings.anthropicKey : 'Ключ не задан'}</div>
+          <div className="row">
+            <input className="input mono" type="password" placeholder="sk-ant-…" value={aiKey} onChange={(e) => setAiKey(e.target.value)} />
+            <button className="btn primary" disabled={!aiKey} onClick={async () => { await patch({ anthropicKey: aiKey.trim() }); setAiKey(''); toast('Ключ Claude сохранён', 'success') }}>
+              <KeyRound size={15} /> Сохранить
+            </button>
+          </div>
+          <button className="btn ghost sm" style={{ marginTop: 8 }} onClick={() => api.openUrl('https://platform.claude.com/settings/keys')}><ExternalLink size={13} /> Получить ключ Claude API</button>
+        </>
+      )}
+      {provider !== 'ollama' && settings.aiCloudConsent && (
+        <div className="setting-row">
+          <div className="text">
+            <b>Отправлять лог без вопроса</b>
+            <span>Вы разрешили отправку в облако. Выключите, чтобы снова спрашивать каждый раз</span>
+          </div>
+          <Switch on={settings.aiCloudConsent} onChange={(v) => patch({ aiCloudConsent: v })} />
+        </div>
+      )}
+    </>
   )
 }
 
@@ -391,24 +495,7 @@ export default function SettingsPage() {
         </div>
 
         <div className="card pad">
-          <h3 className="row"><Sparkles size={17} /> ИИ-анализ крашей</h3>
-          <div className="small muted" style={{ marginBottom: 12 }}>
-            Встроенный анализатор работает всегда и без интернета. Для подробного разбора через Claude (Anthropic) добавьте свой API-ключ — лог краша отправится в Claude API только когда вы нажмёте «Спросить ИИ».
-          </div>
-          <div className="setting-row">
-            <div className="text">
-              <b>Включить ИИ-разбор</b>
-              <span>{settings.hasAnthropicKey ? 'Ключ сохранён: ' + settings.anthropicKey : 'Ключ не задан'}</span>
-            </div>
-            <Switch on={settings.aiEnabled} onChange={(v) => patch({ aiEnabled: v })} />
-          </div>
-          <div className="row">
-            <input className="input mono" type="password" placeholder="sk-ant-…" value={aiKey} onChange={(e) => setAiKey(e.target.value)} />
-            <button className="btn primary" disabled={!aiKey} onClick={async () => { await patch({ anthropicKey: aiKey.trim() }); setAiKey(''); toast('Ключ Claude сохранён', 'success') }}>
-              <KeyRound size={15} /> Сохранить
-            </button>
-          </div>
-          <button className="btn ghost sm" style={{ marginTop: 8 }} onClick={() => api.openUrl('https://platform.claude.com/settings/keys')}><ExternalLink size={13} /> Получить ключ Claude API</button>
+          <AiSettings settings={settings} patch={patch} />
           <div className="divider" />
           <h3 className="row"><KeyRound size={17} /> CurseForge</h3>
           <div className="small muted" style={{ marginBottom: 10 }}>{settings.hasCurseforgeKey ? 'Ключ сохранён: ' + settings.curseforgeKey : 'Нужен для поиска и установки с CurseForge.'}</div>

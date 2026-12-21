@@ -45,6 +45,34 @@ function readTail(file: string | undefined, max = 60000): string {
   }
 }
 
+/** Пакеты популярных библиотек: по недостающему классу понятно, какой мод нужно установить. */
+const LIBRARY_PACKAGES: [string, string][] = [
+  ['net.fabricmc.fabric.', 'Fabric API'],
+  ['me.shedaniel.clothconfig', 'Cloth Config API'],
+  ['me.shedaniel.autoconfig', 'Cloth Config API'],
+  ['dev.architectury.', 'Architectury API'],
+  ['software.bernie.geckolib', 'GeckoLib'],
+  ['kotlin.', 'Fabric Language Kotlin / Kotlin for Forge'],
+  ['fuzs.forgeconfigapiport', 'Forge Config API Port'],
+  ['fuzs.puzzleslib', 'Puzzles Lib'],
+  ['top.theillusivec4.curios', 'Curios API'],
+  ['dev.emi.trinkets', 'Trinkets'],
+  ['io.wispforest.owo', 'oωo (owo-lib)'],
+  ['dev.isxander.yacl', 'YetAnotherConfigLib'],
+  ['net.blay09.mods.balm', 'Balm'],
+  ['dev.onyxstudios.cca', 'Cardinal Components API'],
+  ['org.ladysnake.cca', 'Cardinal Components API'],
+  ['terrablender.', 'TerraBlender'],
+  ['net.darkhax.bookshelf', 'Bookshelf'],
+  ['com.github.alexthe666.citadel', 'Citadel'],
+  ['net.mehvahdjukaar.moonlight', 'Moonlight Lib'],
+  ['com.teamresourceful.resourcefullib', 'Resourceful Lib'],
+  ['mezz.jei', 'JEI'],
+  ['com.terraformersmc.modmenu', 'Mod Menu'],
+  ['net.minecraftforge.', 'Forge (мод для Forge запущен не на Forge)'],
+  ['net.neoforged.', 'NeoForge (мод для NeoForge запущен не на NeoForge)']
+]
+
 function modName(mods: ModMeta[], id: string): string {
   const m = mods.find((x) => x.id === id)
   return m ? `${m.name} (${m.file})` : id
@@ -56,7 +84,17 @@ export async function analyzeCrash(inst: Instance, exitCode: number | null, logL
   const hsErr = newestFile(dir, startedAt, /^hs_err_pid\d+\.log$/)
   const crashReport = readTail(crashFile)
   const hs = readTail(hsErr, 20000)
-  const log = logLines.join('\n')
+  // вывод процесса пустой (например, игра упала до вывода в консоль) — берём logs/latest.log этого запуска
+  let lines = logLines
+  if (lines.length < 20) {
+    const latest = path.join(dir, 'logs', 'latest.log')
+    try {
+      if (fs.statSync(latest).mtimeMs >= startedAt - 2000) lines = readTail(latest, 120000).split(/\r?\n/)
+    } catch {
+      /* лога нет */
+    }
+  }
+  const log = lines.join('\n')
   const all = `${log}\n${crashReport}\n${hs}`
   const mods = inst.loader === 'vanilla' ? [] : await safeMods(inst.id)
   const enabled = mods.filter((m) => m.enabled)
@@ -238,6 +276,78 @@ export async function analyzeCrash(inst: Instance, exitCode: number | null, logL
     }
   }
 
+  // --- NeoForge 1.20.2+: «Mod X (x) requires Y (y) 1.2 or above»
+  for (const m of all.matchAll(/Mod [`']?([^`'\n(]+?)[`']? \(([\w-]+)\) requires [`']?([^`'\n(]+?)[`']?(?: \(([\w-]+)\))? ([^\n]{0,60})/g)) {
+    add({
+      severity: 'high',
+      title: 'Не хватает зависимостей модов',
+      detail: `• ${m[1]} требует ${m[3]} ${m[5].trim()}`,
+      mods: [modName(mods, m[2])],
+      fix: `Установите ${m[3]} подходящей версии (Каталог → поиск) или удалите ${m[1]}.`
+    })
+  }
+
+  // --- Недостающий класс: мод требует библиотеку, которой нет
+  const missingCls = /(?:NoClassDefFoundError|ClassNotFoundException):? ([\w$/.]+)/.exec(all)
+  if (missingCls && !/^net\.minecraft\.|^com\.mojang\./.test(missingCls[1].replace(/\//g, '.'))) {
+    const cls = missingCls[1].replace(/\//g, '.')
+    const lib = LIBRARY_PACKAGES.find(([p]) => cls.startsWith(p))
+    add({
+      severity: 'high',
+      title: lib ? `Не установлен ${lib[1]}` : 'Мод не нашёл нужный класс',
+      detail: `Не найден класс ${cls}.`,
+      fix: lib
+        ? `Установите ${lib[1]} для Minecraft ${inst.mcVersion} (Каталог → поиск), версия должна подходить к загрузчику ${inst.loader}.`
+        : 'Скорее всего, не хватает мода-библиотеки или мод сделан для другой версии. Проверьте зависимости модов из стека ниже.'
+    })
+  }
+
+  // --- Мод собран под другую версию игры или другого мода
+  const linkage = /java\.lang\.(NoSuchMethodError|NoSuchFieldError|AbstractMethodError|IncompatibleClassChangeError)(?::\s*([^\n]{0,200}))?/.exec(all)
+  if (linkage) {
+    add({
+      severity: 'high',
+      title: 'Мод не подходит к версии игры или другого мода',
+      detail: `${linkage[1]}${linkage[2] ? ': ' + linkage[2] : ''}\nМод обращается к коду, которого нет в этой версии.`,
+      fix: `Обновите моды из стека ошибки до версий для Minecraft ${inst.mcVersion}; если ошибка в библиотеке — обновите и её (или откатите мод, который её требует).`
+    })
+  }
+
+  // --- Файл не является модом этого загрузчика
+  for (const m of all.matchAll(/File ([^\s]+\.jar) is not a valid mod file|([^\s/\\]+\.jar) is a (Fabric|Forge|NeoForge|Quilt) mod/gi)) {
+    const file = m[1] || m[2]
+    add({ severity: 'high', title: 'Файл не подходит к загрузчику', detail: `${file} — не мод для ${inst.loader}.`, mods: [file], fix: `Удалите ${file} или скачайте версию для ${inst.loader}.` })
+  }
+
+  // --- Сбой из-за конкретного места в мире
+  const tick = /Description: (Ticking entity|Ticking block entity|Ticking player|Exception ticking world|Exception in server tick loop)/.exec(crashReport)
+  if (tick) {
+    const type = /Entity Type: ([\w-]+):([\w/.-]+)/.exec(crashReport) || /Block entity type: ([\w-]+):([\w/.-]+)/i.exec(crashReport)
+    const where = /Entity's Exact location: ([^\n]+)|Block location: World: \(([^)]+)\)/.exec(crashReport)
+    const ownerMod = type && type[1] !== 'minecraft' ? modName(mods, type[1]) : undefined
+    add({
+      severity: 'high',
+      title: tick[1].includes('entity') ? 'Сбой из-за сущности в мире' : 'Сбой при обработке мира',
+      detail: [type ? `Тип: ${type[1]}:${type[2]}` : '', where ? `Место: ${where[1] || where[2]}` : ''].filter(Boolean).join('\n') || 'Игра упала, обрабатывая мир.',
+      mods: ownerMod ? [ownerMod] : undefined,
+      fix: ownerMod
+        ? `Обновите мод ${ownerMod}. Если не помогает — сделайте копию мира и уберите эту сущность/блок (например, командой /kill рядом с координатами).`
+        : 'Сделайте резервную копию мира. Попробуйте обновить моды, добавляющие этот объект, или убрать его из мира.'
+    })
+  }
+  if (/Feature order cycle found|Feature order cycle didn't resolve/i.test(all)) {
+    add({ severity: 'high', title: 'Моды генерации мира конфликтуют', detail: 'Два мода добавляют структуры/биомы в несовместимом порядке (Feature order cycle).', fix: 'Отключите по одному моды генерации мира (биомы, руды, структуры) или обновите их до совместимых версий.' })
+  }
+  if (/java\.lang\.StackOverflowError/.test(all)) {
+    add({ severity: 'medium', title: 'Бесконечная рекурсия (StackOverflowError)', detail: 'Код зациклился — обычно из-за конфликта двух модов, меняющих одно и то же.', fix: 'Посмотрите моды из стека ошибки и отключите их по одному. Добавить -Xss4M в аргументы JVM помогает, только если моды очень «глубокие».' })
+  }
+  if (/UnsatisfiedLinkError|Failed to load library|Can't load (?:IA )?32-bit \.dll|lwjgl\.dll/i.test(all) && /lwjgl|glfw|openal/i.test(all)) {
+    add({ severity: 'high', title: 'Не загрузились нативные библиотеки (LWJGL)', detail: 'Файлы .dll/.so игры повреждены или Java не той разрядности.', fix: 'Используйте 64-битную Java (вкладка «Java») и нажмите «Переустановить версию» в меню сборки.' })
+  }
+  if (/GL_OUT_OF_MEMORY|Out of video memory|VK_ERROR_OUT_OF_DEVICE_MEMORY/i.test(all)) {
+    add({ severity: 'high', title: 'Не хватило видеопамяти', detail: 'Видеокарте не хватило памяти под текстуры или шейдеры.', fix: 'Уменьшите дальность прорисовки, отключите тяжёлые шейдеры и ресурспаки высокого разрешения.' })
+  }
+
   // --- Видеодрайвер / OpenGL
   if (/EXCEPTION_ACCESS_VIOLATION|0xC0000005|-1073741819/i.test(all) || exitCode === -1073741819) {
     const drv = /(atio6axx|atig6pxx|amdxx|nvoglv64|nvoglv32|ig\w*icd\d+|igxelpicd64)\.dll/i.exec(all)?.[1]
@@ -285,8 +395,8 @@ export async function analyzeCrash(inst: Instance, exitCode: number | null, logL
     causes,
     suspectedMods: [...suspected].slice(0, 10),
     crashReport: crashReport || undefined,
-    logTail: logLines.slice(-400).join('\n'),
-    aiAvailable: s.aiEnabled && !!s.anthropicKey
+    logTail: lines.slice(-400).join('\n'),
+    aiAvailable: s.aiEnabled
   }
 }
 
@@ -296,4 +406,17 @@ async function safeMods(id: string): Promise<ModMeta[]> {
   } catch {
     return []
   }
+}
+
+/** Разбор последнего краша сборки вручную (например, если игра упала, когда лаунчер был закрыт). */
+export async function analyzeLastCrash(inst: Instance): Promise<CrashAnalysis | null> {
+  const dir = gameDir(inst.id)
+  const crash = newestFile(path.join(dir, 'crash-reports'), 0, /\.txt$/)
+  const latest = path.join(dir, 'logs', 'latest.log')
+  const hasLog = fs.existsSync(latest)
+  if (!crash && !hasLog) return null
+  const lines = hasLog ? readTail(latest, 120000).split(/\r?\n/) : []
+  // берём файлы последнего запуска: краш-репорт старше лога на 10+ минут — от прошлых запусков
+  const t = Math.max(...[crash, hasLog ? latest : undefined].filter((f): f is string => !!f).map((f) => fs.statSync(f).mtimeMs))
+  return analyzeCrash(inst, null, lines, t - 600000)
 }

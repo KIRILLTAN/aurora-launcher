@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, Play, Square, FolderOpen, Copy, Trash2, RefreshCw, Package, Settings2, Terminal, Puzzle, Plus, Search, FileUp, Download, Image, Sun, UploadCloud, Zap, ArrowUpCircle, Globe2, Camera, Archive, Keyboard } from "lucide-react"
+import { ArrowLeft, Play, Square, FolderOpen, Copy, Trash2, RefreshCw, Package, Settings2, Terminal, Puzzle, Plus, Search, FileUp, Download, Image, Sun, UploadCloud, Zap, ArrowUpCircle, Globe2, Camera, Archive, Keyboard, Wrench } from "lucide-react"
 import type { Instance, JavaInstall, LoaderVersion, ModInfo, ModUpdate, WorldInfo, ScreenshotInfo } from '@shared/types'
 import { api } from '../api'
 import { useStore, useLogs } from '../store'
@@ -432,7 +432,23 @@ function ConsoleTab({ inst }: { inst: Instance }) {
   const live = useLogs((s) => s.logs[inst.id])
   const [history, setHistory] = useState<string[]>([])
   const [filter, setFilter] = useState('')
+  const [analyzing, setAnalyzing] = useState(false)
+  const { setCrash, toast } = useStore()
   const ref = useRef<HTMLDivElement>(null)
+  // разбор последнего краша, даже если игра упала, когда лаунчер был закрыт
+  const analyzeLast = async (): Promise<void> => {
+    setAnalyzing(true)
+    try {
+      const a = await api.analyzeLastCrash(inst.id)
+      if (!a) toast('Логов и краш-репортов этой сборки пока нет')
+      else if (!a.crashReport && a.causes.every((c) => c.severity === 'low')) toast('В последнем запуске краша не найдено')
+      else setCrash({ ...a, title: a.title, summary: a.summary })
+    } catch (e) {
+      toast((e as Error).message, 'error')
+    } finally {
+      setAnalyzing(false)
+    }
+  }
   useEffect(() => {
     if (!live?.length) api.gameLog(inst.id).then(setHistory)
   }, [inst.id])
@@ -452,6 +468,7 @@ function ConsoleTab({ inst }: { inst: Instance }) {
         <span className="grow" />
         <button className="btn" onClick={() => navigator.clipboard.writeText(lines.map((l) => l.line).join('\n'))}><Copy size={15} /> Копировать</button>
         <button className="btn" onClick={() => api.openInstanceFolder(inst.id, 'logs')}><FolderOpen size={15} /> Логи</button>
+        <button className="btn" disabled={analyzing} onClick={analyzeLast}>{analyzing ? <Spinner /> : <Wrench size={15} />} Разобрать последний краш</button>
       </div>
       <div className="console" ref={ref}>
         {shown.length === 0 && <span className="muted">Лог появится после запуска игры.</span>}

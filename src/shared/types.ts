@@ -59,6 +59,15 @@ export interface Settings {
   curseforgeKey: string
   anthropicKey: string
   aiEnabled: boolean
+  /** чем разбирать краши: LLM7 (облако, бесплатно), Ollama (на этом ПК) или Claude (свой ключ) */
+  aiProvider: AiProvider
+  /** «больше не спрашивать» перед отправкой лога в облако */
+  aiCloudConsent: boolean
+  /** необязательный токен LLM7 — больше бесплатный лимит */
+  llm7Key: string
+  ollamaUrl: string
+  /** пусто — первая установленная модель */
+  ollamaModel: string
   accent: AccentId
   /** свои цвета (accent = 'custom'); пусто — стандартная тема */
   theme?: CustomTheme
@@ -135,6 +144,23 @@ export interface CrashCause {
   detail: string
   mods?: string[]
   fix?: string
+}
+
+export type AiProvider = 'llm7' | 'ollama' | 'claude'
+
+export interface AiStatus {
+  provider: AiProvider
+  label: string
+  enabled: boolean
+  /** лог уходит в интернет */
+  cloud: boolean
+  /** согласие «больше не спрашивать» уже дано */
+  consent: boolean
+  ready: boolean
+  problem?: string
+  /** Ollama: установленные модели и выбранная */
+  models?: string[]
+  model?: string
 }
 
 export interface CrashAnalysis {
