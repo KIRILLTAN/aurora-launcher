@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Play, Square, Plus, Newspaper, Sparkles, Clock, Github, FolderOpen, Settings2 } from 'lucide-react'
+import { Play, Square, Plus, Newspaper, Sparkles, Clock, FolderOpen, Settings2 } from 'lucide-react'
 import type { FeaturedPack, Instance, RemoteInfo } from '@shared/types'
 import { api } from '../api'
 import { useStore } from '../store'
-import { InstanceIcon, loaderLabel, fmtPlaytime, timeAgo, Markdown, Spinner, LoaderIcon } from '../components/ui'
+import { InstanceIcon, loaderLabel, fmtPlaytime, timeAgo, Markdown, Spinner, LoaderIcon, GithubIcon } from '../components/ui'
 import { ServersCard } from "../components/Servers"
 
 export default function HomePage() {
@@ -127,7 +127,7 @@ export default function HomePage() {
             <Newspaper size={17} /> Новости
             <span className="grow" />
             <button className="btn ghost sm" onClick={() => api.openUrl(`https://github.com/${settings?.githubRepo || 'KIRILLTAN/aurora-launcher'}`)}>
-              <Github size={14} /> GitHub
+              <GithubIcon size={14} /> GitHub
             </button>
           </h3>
           {loadingRemote && <div className="row muted"><Spinner /> Загрузка с GitHub…</div>}

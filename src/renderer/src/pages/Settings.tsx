@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { FolderOpen, Github, RefreshCw, KeyRound, Sparkles, MemoryStick, Palette, Rocket, ExternalLink, Keyboard } from 'lucide-react'
+import { FolderOpen, RefreshCw, KeyRound, Sparkles, MemoryStick, Palette, Rocket, ExternalLink, Keyboard } from 'lucide-react'
 import type { Settings, OverlayConfig, CustomTheme } from '@shared/types'
 import { applyCustomTheme, sanitizeTheme } from '../theme'
 import { NetworkCard } from '../components/Network'
 import { api } from '../api'
 import { useStore } from '../store'
-import { Switch } from '../components/ui'
+import { Switch, GithubIcon } from '../components/ui'
 
 const ACCENTS: { id: Settings['accent']; label: string; grad: string }[] = [
   { id: 'aurora', label: 'Аврора', grad: 'linear-gradient(135deg,#3dffb0,#38c6ff,#a477ff)' },
@@ -35,7 +35,7 @@ const THEME_FIELDS: [keyof CustomTheme, string][] = [
 /** Свои цвета: предпросмотр сразу, сохранение — после паузы, чтобы не писать файл на каждое движение. */
 function CustomThemeEditor({ theme, onSave }: { theme?: CustomTheme; onSave: (t: CustomTheme) => void }) {
   const [t, setT] = useState<CustomTheme>(sanitizeTheme(theme))
-  const timer = useRef<ReturnType<typeof setTimeout>>()
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const change = (k: keyof CustomTheme, v: string): void => {
     const next = { ...t, [k]: v }
     setT(next)
@@ -304,7 +304,7 @@ export default function SettingsPage() {
         </div>
 
         <div className="card pad">
-          <h3 className="row"><Github size={17} /> Онлайн и обновления</h3>
+          <h3 className="row"><GithubIcon size={17} /> Онлайн и обновления</h3>
           <div className="setting-row">
             <div className="text">
               <b>Автообновление</b>
@@ -348,7 +348,7 @@ export default function SettingsPage() {
             <input className="input mono" defaultValue={settings.githubClientId} placeholder="Ov23li…" onBlur={(e) => patch({ githubClientId: e.target.value.trim() })} />
           </div>
           <div className="row" style={{ marginTop: 14 }}>
-            <button className="btn" onClick={() => api.openUrl('https://github.com/KIRILLTAN/aurora-launcher')}><Github size={15} /> Страница проекта</button>
+            <button className="btn" onClick={() => api.openUrl('https://github.com/KIRILLTAN/aurora-launcher')}><GithubIcon size={15} /> Страница проекта</button>
             <button className="btn ghost" onClick={() => api.openUrl('https://github.com/KIRILLTAN/aurora-launcher/issues')}>Сообщить об ошибке</button>
           </div>
         </div>
