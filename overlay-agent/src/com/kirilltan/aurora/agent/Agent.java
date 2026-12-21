@@ -152,7 +152,11 @@ public final class Agent {
         Method found = null;
         Class<?> c = cls(moj);
         String runtime = MEM.getOrDefault(moj + "#" + name + "#" + argc, name);
-        if (c != null) found = findMethod(c, runtime, argc, new HashSet<Class<?>>());
+        // унаследованный метод может прийти списком кандидатов «a|b|c» — в иерархии класса есть только один
+        if (c != null) for (String n : runtime.split("\\|")) {
+            found = findMethod(c, n, argc, new HashSet<Class<?>>());
+            if (found != null) break;
+        }
         if (found != null) access(found);
         else missing.add(moj + "." + name);
         byArgc[argc] = found == null ? NONE : found;
