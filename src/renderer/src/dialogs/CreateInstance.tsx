@@ -164,7 +164,7 @@ export default function CreateInstanceDialog() {
               </div>
               {rust && (
                 <div className="small muted" style={{ marginTop: 6 }}>
-                  Pomme — отдельный клиент Minecraft: Java Edition на Rust и Vulkan (без Java). Заходит на обычные серверы {pomme?.versions[pomme.versions.length - 1]}–{pomme?.versions[0]}. Моды Java (Fabric, Forge…) и помощник F6 не работают — только ресурспаки и шейдеры. Одиночные миры у Pomme свои, миры Java туда не переносятся. Проект в активной разработке: возможны ошибки.
+                  Pomme — отдельный клиент Minecraft: Java Edition на Rust и Vulkan (без Java). Заходит на обычные серверы {pomme?.versions[pomme.versions.length - 1]}–{pomme?.versions[0]}. Играть можно только с аккаунтом Microsoft, где куплена Java Edition: Pomme просит войти в своём окне, оффлайн-аккаунты и Ely.by он не принимает. Моды Java (Fabric, Forge…) и помощник F6 не работают — только ресурспаки и шейдеры. Одиночные миры у Pomme свои, миры Java туда не переносятся. Проект в активной разработке: возможны ошибки.
                 </div>
               )}
             </div>

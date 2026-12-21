@@ -105,6 +105,22 @@ export async function analyzeCrash(inst: Instance, exitCode: number | null, logL
     c.mods?.forEach((m) => suspected.add(m))
   }
 
+  // --- Rust-движок Pomme: паники и системные библиотеки
+  if ((inst.engine || 'java') === 'rust') {
+    const lib = /(lib[\w.+-]+\.so[\d.]*)(?::)? (?:could not be loaded|cannot open shared object file)|Library (lib[\w.+-]+\.so[\d.]*) could not be loaded/.exec(all)
+    const panic = /panicked at [^\n]*:\d+:\d+:\n([^\n]+)/.exec(all)
+    if (lib) {
+      const name = lib[1] || lib[2]
+      add({ severity: 'high', title: 'Не хватает системной библиотеки', detail: `Pomme не нашёл ${name}.`, fix: `Установите пакет с этой библиотекой через менеджер пакетов системы (например, для ${name.replace(/\.so.*$/, '')} в Ubuntu — пакет ${name.replace(/\.so.*$/, '')}-0 или похожий) и запустите снова.` })
+    }
+    if (/VK_ERROR_INCOMPATIBLE_DRIVER|VK_ERROR_INITIALIZATION_FAILED|VK_ERROR_DEVICE_LOST/.test(all)) {
+      add({ severity: 'high', title: 'Видеодрайвер не дал Vulkan', detail: 'Pomme рисует через Vulkan, а драйвер видеокарты его не поддерживает или сбросился.', fix: 'Обновите драйвер видеокарты с сайта производителя. Если видеокарта старая (без Vulkan 1.2), играйте на Java-движке.' })
+    }
+    if (panic && !lib) {
+      add({ severity: 'medium', title: 'Pomme аварийно завершился', detail: `Сообщение движка: ${panic[1].trim().slice(0, 300)}`, fix: 'Нажмите ⟳ на странице сборки, чтобы проверить обновление Pomme. Если ошибка повторяется — сообщите о ней разработчикам Pomme на GitHub (PommeMC/Client), приложив журнал.' })
+    }
+  }
+
   // --- Память
   if (/java\.lang\.OutOfMemoryError|Could not reserve enough space|There is insufficient memory/i.test(all)) {
     add({

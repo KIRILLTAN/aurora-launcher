@@ -383,7 +383,7 @@ function EngineCard({ inst }: { inst: Instance }) {
           {info.installed ? `Установлен Pomme ${info.version}.` : 'Pomme скачается с GitHub при первом запуске.'} Лаунчер раз в 6 часов проверяет новую версию; кнопка ⟳ вверху проверит сейчас.
         </span>
         <span className="small muted">
-          Заходит на серверы {info.versions[info.versions.length - 1]}–{info.versions[0]} (через «Серверы» или в самой игре). Ресурспаки и шейдеры (формат OptiFine/Iris) ставятся из каталога. Моды Java, помощник F6, аккаунты Ely.by и аргументы JVM здесь не работают. Одиночные миры Pomme хранит в своём формате.
+          Заходит на серверы {info.versions[info.versions.length - 1]}–{info.versions[0]} (через «Серверы» или в самой игре). Ресурспаки и шейдеры (формат OptiFine/Iris) ставятся из каталога. Вход — только аккаунтом Microsoft с купленной Java Edition, в окне самого Pomme (аккаунт лаунчера ему не передаётся, оффлайн и Ely.by не подходят). Моды Java, помощник F6 и аргументы JVM здесь не работают. Одиночные миры Pomme хранит в своём формате.
         </span>
         <button className="btn ghost sm" style={{ alignSelf: 'flex-start' }} onClick={() => api.openUrl('https://github.com/PommeMC/Client')}><ExternalLink size={13} /> Pomme на GitHub</button>
       </div>
@@ -407,7 +407,7 @@ function EngineCard({ inst }: { inst: Instance }) {
     <div className="card pad col" style={{ gap: 10 }}>
       <h3>Rust-движок (Pomme)</h3>
       <span className="small muted">
-        Minecraft {inst.mcVersion} можно запускать и на Pomme — клиенте на Rust и Vulkan без Java. Движок готовой сборки не меняется (миры Java и Pomme несовместимы), поэтому создаётся отдельная копия: в неё перенесутся ресурспаки и шейдеры, а моды и миры останутся здесь.
+        Minecraft {inst.mcVersion} можно запускать и на Pomme — клиенте на Rust и Vulkan без Java. Движок готовой сборки не меняется (миры Java и Pomme несовместимы), поэтому создаётся отдельная копия: в неё перенесутся ресурспаки и шейдеры, а моды и миры останутся здесь. Для игры на Pomme нужен аккаунт Microsoft с купленной Java Edition.
       </span>
       <button className="btn sm" style={{ alignSelf: 'flex-start' }} disabled={busy} onClick={copy}>{busy ? <Spinner /> : <Copy size={14} />} Создать копию на Rust</button>
     </div>

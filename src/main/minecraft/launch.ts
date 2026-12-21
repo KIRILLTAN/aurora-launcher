@@ -7,7 +7,7 @@ import type { GameLog, Instance, JavaInstall } from '@shared/types'
 import { dirs, getSettings } from '../settings'
 import { emit, TaskHandle } from '../events'
 import { gameDir, getInstance, saveInstance } from '../instances'
-import { getLaunchAuth } from '../auth/accounts'
+import { getLaunchAuth, listAccounts } from '../auth/accounts'
 import { exists, ensureDir } from '../util/store'
 import { analyzeCrash } from '../crash/analyzer'
 import { cachedJavas, detectJavas, installJava, launchBinary, pickJava, probeJava, requiredJavaMajor } from '../java/java'
@@ -152,16 +152,21 @@ function createLogParser(onLine: (line: string, level?: 'info' | 'warn' | 'error
   }
 }
 
+// eslint-disable-next-line no-control-regex
+const ANSI_RE = /\x1b\[[0-9;?]*[ -\/]*[@-~]/g
+const TRACING_RE = /^\d{4}-\d\d-\d\dT[\d:.]+Z\s+(TRACE|DEBUG|INFO|WARN|ERROR)\s/
+
 export async function launchInstance(id: string, accountId: string | undefined, quickPlayServer?: string): Promise<void> {
   if (running.has(id)) throw new Error('Эта сборка уже запущена')
   const inst = getInstance(id)
   const s = getSettings()
-  if (!accountId) throw new Error('Выберите аккаунт для игры')
+  const rust = (inst.engine || 'java') === 'rust'
+  if (!accountId && !rust) throw new Error('Выберите аккаунт для игры')
   const task = new TaskHandle(`Запуск «${inst.name}»`, true)
   try {
+    if (rust) return await launchRust(inst, accountId, task, quickPlayServer)
     task.detail('Проверка аккаунта')
-    const auth = await getLaunchAuth(accountId)
-    if ((inst.engine || 'java') === 'rust') return await launchRust(inst, auth, task, quickPlayServer)
+    const auth = await getLaunchAuth(accountId!)
 
     const v = await ensureInstalled(inst, task, !!inst.cleanInstall)
     if (inst.cleanInstall) {
@@ -287,7 +292,7 @@ export async function launchInstance(id: string, accountId: string | undefined, 
 }
 
 /** Общая часть для Java и Rust: приоритет, лог в окно и файл, учёт времени, разбор краша. */
-function watchGame(inst: Instance, proc: ChildProcess, out: fs.WriteStream, token: string, runtime: string, notes: string[]): void {
+function watchGame(inst: Instance, proc: ChildProcess, out: fs.WriteStream, token: string | undefined, runtime: string, notes: string[]): void {
   const id = inst.id
   const s = getSettings()
   if (s.highPriority && proc.pid) {
@@ -310,7 +315,12 @@ function watchGame(inst: Instance, proc: ChildProcess, out: fs.WriteStream, toke
     emit('game:log', outbox)
     outbox = []
   }
-  const push = (line: string, level?: 'info' | 'warn' | 'error'): void => {
+  const push = (raw: string, level?: 'info' | 'warn' | 'error'): void => {
+    // Pomme (и некоторые моды) красят вывод ANSI-кодами — в консоли лаунчера они превращаются в мусор
+    const line = raw.includes('\x1b') ? raw.replace(ANSI_RE, '') : raw
+    // у Pomme весь журнал идёт через tracing: «2026-…Z  WARN цель: текст» — уровень берём оттуда
+    const tl = TRACING_RE.exec(line)?.[1]
+    if (tl) level = tl === 'ERROR' ? 'error' : tl === 'WARN' ? 'warn' : 'info'
     const clean = token && token !== '0' ? line.split(token).join('••••••') : line
     r.log.push(clean)
     if (r.log.length > 6000) r.log.splice(0, r.log.length - 5000)
@@ -354,12 +364,14 @@ function watchGame(inst: Instance, proc: ChildProcess, out: fs.WriteStream, toke
 /**
  * Запуск на Rust-движке Pomme: отдельная программа, своя папка сборки (миры, настройки, ресурспаки,
  * шейдеры), общие с лаунчером ассеты Minecraft. Java, загрузчики, моды и помощник F6 здесь не участвуют.
+ *
+ * Аккаунт: релизные сборки Pomme намеренно не принимают ник/UUID/токен от лаунчера (флаги --username,
+ * --uuid, --access-token игнорируются) и играют только под аккаунтом Microsoft с купленной Java Edition,
+ * в который входят в своём окне. Поэтому токен Microsoft из лаунчера Pomme не передаётся вовсе.
  */
-async function launchRust(inst: Instance, auth: Awaited<ReturnType<typeof getLaunchAuth>>, task: TaskHandle, quickPlayServer?: string): Promise<void> {
+async function launchRust(inst: Instance, accountId: string | undefined, task: TaskHandle, quickPlayServer?: string): Promise<void> {
   if (!isPommeVersion(inst.mcVersion)) throw new Error(`Pomme не поддерживает Minecraft ${inst.mcVersion}. Поддерживаются: ${pommeInfo().versions.join(', ')}`)
-  if (auth.injector || auth.account.type === 'elyby' || auth.account.type === 'yggdrasil') {
-    throw new Error('Pomme работает только с аккаунтом Microsoft или оффлайн-аккаунтом: Ely.by и свои серверы авторизации (authlib-injector) ему недоступны')
-  }
+  const account = accountId ? listAccounts().find((a) => a.id === accountId) : undefined
   const bin = await ensurePomme(task)
   task.detail('Проверка Pomme')
   await checkPomme(bin)
@@ -368,8 +380,6 @@ async function launchRust(inst: Instance, auth: Awaited<ReturnType<typeof getLau
   const gdir = gameDir(inst.id)
   const args = [
     '--version', inst.mcVersion,
-    '--username', auth.name,
-    '--uuid', auth.uuid,
     '--game-dir', gdir,
     // ассеты Minecraft общие с Java-сборками, свои файлы Pomme — отдельно
     '--assets-dir', dirs.assets(),
@@ -379,16 +389,17 @@ async function launchRust(inst: Instance, auth: Awaited<ReturnType<typeof getLau
     // за обновлениями Pomme следит лаунчер
     '--launch-token', 'aurora-launcher'
   ]
-  if (auth.accessToken && auth.accessToken !== '0') args.push('--access-token', auth.accessToken)
   if (quickPlayServer) args.push('--quick-access-multiplayer', quickPlayServer)
   task.update(1, 'Игра запускается')
   const logFile = path.join(ensureDir(path.join(gdir, 'logs')), 'aurora-launcher.log')
   const out = fs.createWriteStream(logFile)
-  const masked = args.map((a) => (a === auth.accessToken && a !== '0' ? '••••••' : a))
   const info = pommeInfo()
-  out.write(`Aurora Launcher ${app.getVersion()} | ${inst.name} | Pomme ${info.version} | Minecraft ${inst.mcVersion}\n${bin} ${masked.join(' ')}\n\n`)
+  out.write(`Aurora Launcher ${app.getVersion()} | ${inst.name} | Pomme ${info.version} | Minecraft ${inst.mcVersion}\n${bin} ${args.join(' ')}\n\n`)
   const proc = spawn(bin, args, { cwd: gdir, windowsHide: false })
-  watchGame(inst, proc, out, auth.accessToken, `Rust-движок Pomme ${info.version}`, inst.jvmArgs || inst.gameArgs ? ['[Aurora] Аргументы JVM и игры для Pomme не применяются'] : [])
+  const notes = ['[Aurora] Pomme играет только под аккаунтом Microsoft с купленной Minecraft: Java Edition — вход в его собственном окне при первом запуске. Аккаунт, выбранный в лаунчере, в Pomme не передаётся.']
+  if (account && account.type !== 'microsoft') notes.push(`[Aurora] Выбран аккаунт «${account.name}» (${account.type === 'offline' ? 'оффлайн' : 'Ely.by / свой сервер'}) — в Pomme он не работает.`)
+  if (inst.jvmArgs || inst.gameArgs) notes.push('[Aurora] Аргументы JVM и игры для Pomme не применяются')
+  watchGame(inst, proc, out, undefined, `Rust-движок Pomme ${info.version}`, notes)
   task.done('Игра запущена')
 }
 

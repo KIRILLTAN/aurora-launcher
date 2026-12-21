@@ -95,9 +95,11 @@ export const useStore = create<State>((set, get) => ({
   setCreateOpen: (createOpen) => set({ createOpen }),
 
   play: async (instanceId, server) => {
-    const { settings, accounts, toast } = get()
+    const { settings, accounts, instances, toast } = get()
     const acc = settings?.selectedAccount || accounts[0]?.id
-    if (!acc) {
+    // Pomme входит в аккаунт Microsoft сам, аккаунт лаунчера ему не нужен
+    const rust = instances.find((i) => i.id === instanceId)?.engine === 'rust'
+    if (!acc && !rust) {
       toast('Сначала добавьте аккаунт', 'error')
       set({ page: 'accounts' })
       return
