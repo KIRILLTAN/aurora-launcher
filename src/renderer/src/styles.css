@@ -487,3 +487,31 @@ input[type='range']::-webkit-slider-thumb { -webkit-appearance: none; width: 18p
   50% { box-shadow: 0 14px 40px -8px color-mix(in srgb, var(--a1) 90%, transparent); }
 }
 .game-running .btn.primary.play-btn, .reduced-effects .btn.primary.play-btn { animation: none; }
+
+/* ---------- Плавность: только то, что видеокарта двигает без перерисовки ----------
+ * Замеры (1.5.1): главная и библиотека шли на 30 кадрах вместо 60. Причины — mix-blend-mode у пятен фона
+ * (смешивание всего окна заново каждый кадр), filter: blur у лент баннера (размытие пересчитывалось при
+ * каждом шаге анимации) и анимация box-shadow у кнопки «Играть» (перерисовка кнопки каждый кадр). */
+.aurora-bg { contain: strict; }
+.aurora-bg .blob { mix-blend-mode: normal; animation-name: drift-lite; }
+@keyframes drift-lite {
+  0% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(6vw, 4vw, 0); }
+  100% { transform: translate3d(-4vw, 8vw, 0); }
+}
+.hero .ribbons span {
+  filter: none;
+  height: 150px;
+  margin-top: -30px;
+  background: radial-gradient(50% 50% at 50% 50%, var(--c) 0%, color-mix(in srgb, var(--c) 45%, transparent) 40%, transparent 100%) !important;
+  will-change: transform;
+  animation-name: ribbon-lite;
+}
+.hero .ribbons span:nth-child(1) { --c: var(--a1); }
+.hero .ribbons span:nth-child(2) { --c: var(--a2); }
+.hero .ribbons span:nth-child(3) { --c: var(--a3); }
+@keyframes ribbon-lite { 0% { transform: translate3d(-8%, 0, 0) skewY(-6deg) scaleY(0.8); } 100% { transform: translate3d(8%, 0, 0) skewY(5deg) scaleY(1.3); } }
+.btn.primary.play-btn { animation: none; box-shadow: 0 12px 34px -10px color-mix(in srgb, var(--a2) 85%, transparent); }
+.play-btn::after { will-change: transform; }
+/* окно свёрнуто или закрыто игрой — анимации стоят */
+.window-hidden *, .window-hidden *::before, .window-hidden *::after { animation-play-state: paused !important; }

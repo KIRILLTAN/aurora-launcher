@@ -95,7 +95,7 @@ export default function LibraryPage() {
                 </div>
                 <div className="meta">
                   <span className="chip accent">{i.mcVersion}</span>
-                  <span className="chip"><LoaderIcon loader={i.loader} size={12} /> {loaderLabel(i.loader)}</span>
+                  <span className="chip">{i.engine === 'rust' ? 'Rust (Pomme)' : <><LoaderIcon loader={i.loader} size={12} /> {loaderLabel(i.loader)}</>}</span>
                   {i.source?.type && i.source.type !== 'file' && <span className="chip">{i.source.type}</span>}
                 </div>
                 <div className="bottom">

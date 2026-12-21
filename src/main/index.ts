@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, shell, dialog, nativeTheme, screen } from 'electron'
+import { app, BrowserWindow, ipcMain, shell, dialog, nativeTheme, screen, session } from 'electron'
 import path from 'path'
 import fs from 'fs'
 import os from 'os'
@@ -23,6 +23,7 @@ import { getRemoteInfo, initUpdater, checkForUpdates, installUpdate, getUpdateSt
 import { withTask, withCancellableTask, emit, cancelTask, setMainWindow } from './events'
 import { applyOverlayConfig, overlayIcon, shutdownOverlay } from './overlay'
 import { applyProxy, testConnection, downloadSources } from './util/net'
+import { safeJoin } from './util/store'
 import { runSelfTest, runAutoTest } from './selftest'
 import * as sync from './sync'
 import * as features from './features'
@@ -57,6 +58,11 @@ function createWindow(): void {
   win.on('ready-to-show', () => win?.show())
   win.on('maximize', () => emit('win:maximized', true))
   win.on('unmaximize', () => emit('win:maximized', false))
+  // свёрнутое окно анимации не рисует: фон и баннер ставятся на паузу (рендер не тормозится Chromium — см. флаги ниже)
+  win.on('minimize', () => emit('win:visible', false))
+  win.on('hide', () => emit('win:visible', false))
+  win.on('restore', () => emit('win:visible', true))
+  win.on('show', () => emit('win:visible', true))
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//.test(url)) shell.openExternal(url)
     return { action: 'deny' }
@@ -72,7 +78,11 @@ const handlers: Record<string, Handler> = {
   'app:info': () => ({ version: app.getVersion(), platform: process.platform, arch: process.arch, dataDir: getSettings().dataDir, totalMem: Math.round(os.totalmem() / 1048576) }),
   'win:minimize': () => win?.minimize(),
   'win:close': () => win?.close(),
-  'shell:openPath': (p: string) => shell.openPath(p),
+  // только папки: shell.openPath на файле запустил бы его (например .exe) — окну это не нужно
+  'shell:openPath': (p: string) => {
+    if (typeof p !== 'string' || !fs.statSync(p, { throwIfNoEntry: false })?.isDirectory()) throw new Error('Открыть можно только папку')
+    return shell.openPath(p)
+  },
   'shell:openUrl': (url: string) => {
     if (/^https?:\/\//.test(url)) return shell.openExternal(url)
   },
@@ -134,7 +144,13 @@ const handlers: Record<string, Handler> = {
   'instances:delete': (id: string) => instances.deleteInstance(id, (x) => runningIds().includes(x)),
   'instances:duplicate': (id: string) => instances.duplicateInstance(id),
   'instances:openFolder': (id: string, sub?: string) => {
-    const dir = path.join(instances.gameDir(id), sub || '')
+    // подпапка строго внутри сборки: «../../» вывело бы на любой файл диска
+    let dir: string
+    try {
+      dir = safeJoin(instances.gameDir(id), sub || '')
+    } catch {
+      throw new Error('Папка вне сборки')
+    }
     fs.mkdirSync(dir, { recursive: true })
     return shell.openPath(dir)
   },
@@ -255,10 +271,16 @@ const handlers: Record<string, Handler> = {
   'update:install': () => installUpdate()
 }
 
+/** Медленные синхронные обработчики держат весь главный процесс — окно в это время «замирает». Пишем их в журнал. */
+const SLOW_SYNC_MS = 60
 for (const [channel, fn] of Object.entries(handlers)) {
   ipcMain.handle(channel, async (_e, ...args: unknown[]) => {
+    const t0 = performance.now()
     try {
-      return { ok: true, data: await (fn as (...a: unknown[]) => unknown)(...args) }
+      const result = (fn as (...a: unknown[]) => unknown)(...args)
+      const sync = performance.now() - t0
+      if (sync > SLOW_SYNC_MS) console.warn(`[ipc ${channel}] синхронная часть заняла ${Math.round(sync)} мс`)
+      return { ok: true, data: await result }
     } catch (e) {
       console.error(`[ipc ${channel}]`, e)
       return { ok: false, error: e instanceof Error ? e.message : String(e) }
@@ -301,10 +323,56 @@ if (!app.requestSingleInstanceLock()) {
     const autotest = process.env['AURORA_AUTOTEST']
     if (autotest && win) win.webContents.once('did-finish-load', () => void runAutoTest(autotest, process.env['AURORA_AUTOTEST_OUT'] || path.join(app.getPath('temp'), 'aurora-autotest.json')))
     initUpdater()
+    // сторож главного процесса: если он был занят дольше 200 мс подряд, окно в это время не отвечало
+    let tick = performance.now()
+    setInterval(() => {
+      const now = performance.now()
+      const lag = now - tick - 500
+      if (lag > 200) console.warn(`[lag] главный процесс был занят ${Math.round(lag)} мс`)
+      tick = now
+    }, 500).unref()
     // первичный поиск Java в фоне
     java.detectJavas().catch(() => undefined)
   })
 }
+
+/**
+ * Защита окон лаунчера: у окна и оверлея есть мост window.aurora, поэтому в них не должна открыться
+ * чужая страница — ни переходом по ссылке, ни перетаскиванием файла в окно, ни через <webview>.
+ * Окно входа Microsoft (своя сессия, без моста) ходит по страницам Microsoft как обычно.
+ */
+function isAppUrl(url: string): boolean {
+  const dev = process.env['ELECTRON_RENDERER_URL']
+  if (dev && url.startsWith(dev)) return true
+  if (!url.startsWith('file://')) return false
+  try {
+    const file = path.resolve(decodeURIComponent(new URL(url).pathname).replace(/^\/([A-Za-z]:)/, '$1'))
+    return file.startsWith(path.resolve(__dirname, '../renderer') + path.sep)
+  } catch {
+    return false
+  }
+}
+
+app.on('web-contents-created', (_e, contents) => {
+  contents.on('will-attach-webview', (e) => e.preventDefault())
+  if (contents.session !== session.defaultSession) return
+  contents.on('will-navigate', (e, url) => {
+    if (isAppUrl(url)) return
+    e.preventDefault()
+    if (/^https?:\/\//.test(url)) void shell.openExternal(url)
+  })
+  contents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) void shell.openExternal(url)
+    return { action: 'deny' }
+  })
+})
+
+app.whenReady().then(() => {
+  // окну лаунчера из разрешений нужна только запись в буфер обмена (кнопки «Копировать»)
+  const allowed = new Set(['clipboard-sanitized-write'])
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, done) => done(allowed.has(permission)))
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) => allowed.has(permission))
+})
 
 app.on('will-quit', () => shutdownOverlay())
 

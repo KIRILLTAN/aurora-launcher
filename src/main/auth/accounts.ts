@@ -128,7 +128,7 @@ function askMicrosoftCode(parent?: BrowserWindow): Promise<string> {
       title: 'Вход в Microsoft',
       autoHideMenuBar: true,
       backgroundColor: '#0b1026',
-      webPreferences: { session: session.fromPartition('persist:aurora-ms'), contextIsolation: true, nodeIntegration: false }
+      webPreferences: { session: session.fromPartition('persist:aurora-ms'), contextIsolation: true, nodeIntegration: false, sandbox: true }
     })
     let finished = false
     const check = (target: string): void => {
