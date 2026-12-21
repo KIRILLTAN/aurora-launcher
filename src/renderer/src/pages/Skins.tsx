@@ -96,6 +96,8 @@ export default function SkinsPage() {
   const [mirror, setMirror] = useState(false)
   const [slim, setSlim] = useState(false)
   const [walk, setWalk] = useState(true)
+  /** WebGL недоступен (старый драйвер, видеокарта в чёрном списке Chromium) — 3D-просмотр выключен, редактор работает */
+  const [no3d, setNo3d] = useState(false)
   const [name, setName] = useState('Мой скин')
   const [nick, setNick] = useState('')
   const [saved, setSaved] = useState<SavedSkin[]>([])
@@ -152,7 +154,14 @@ export default function SkinsPage() {
 
   useEffect(() => {
     if (!viewRef.current) return
-    const v = new SkinViewer({ canvas: viewRef.current, width: viewRef.current.clientWidth, height: 420 })
+    api.savedSkins().then(setSaved)
+    let v: SkinViewer
+    try {
+      v = new SkinViewer({ canvas: viewRef.current, width: viewRef.current.clientWidth, height: 420 })
+    } catch {
+      setNo3d(true)
+      return
+    }
     v.zoom = 0.85
     v.autoRotate = true
     v.autoRotateSpeed = 0.6
@@ -161,9 +170,17 @@ export default function SkinsPage() {
     updatePreview()
     const onResize = (): void => v.setSize(viewRef.current!.clientWidth, 420)
     window.addEventListener('resize', onResize)
-    api.savedSkins().then(setSaved)
+    // пока идёт игра или окно свёрнуто, 3D-модель не перерисовывается 60 раз в секунду
+    const root = document.documentElement
+    const pause = (): void => {
+      v.renderPaused = root.classList.contains('game-running') || root.classList.contains('window-hidden')
+    }
+    const watch = new MutationObserver(pause)
+    watch.observe(root, { attributes: true, attributeFilter: ['class'] })
+    pause()
     return () => {
       window.removeEventListener('resize', onResize)
+      watch.disconnect()
       v.dispose()
     }
   }, [])
@@ -533,7 +550,8 @@ export default function SkinsPage() {
 
         <div className="col" style={{ gap: 14 }}>
           <div className="card pad col">
-            <canvas ref={viewRef} className="skin-3d" />
+            <canvas ref={viewRef} className="skin-3d" style={no3d ? { display: 'none' } : undefined} />
+            {no3d && <div className="muted small" style={{ padding: '40px 10px', textAlign: 'center' }}>3D-просмотр недоступен: видеодрайвер не дал WebGL. Обновите драйвер видеокарты — редактор и сохранение скина работают и без него.</div>}
             <div className="row">
               <div className="seg">
                 <button className={!slim ? 'active' : ''} onClick={() => setSlim(false)}>Steve (4px)</button>

@@ -1,7 +1,7 @@
 {
   "name": "aurora-launcher",
   "productName": "Aurora Launcher",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Aurora Launcher — красивый лаунчер Minecraft: сборки, моды, Java-менеджер, редактор скинов и ИИ-анализ крашей",
   "main": "./out/main/index.js",
   "author": "KIRILLTAN",
@@ -43,5 +43,8 @@
     "typescript": "^7.1.2",
     "vite": "^8.4.5",
     "zustand": "^5.1.0"
+  },
+  "overrides": {
+    "semver": "^7.8.6"
   }
 }

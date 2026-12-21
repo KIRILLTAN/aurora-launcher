@@ -37,6 +37,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Мод-помощник в релиз
         if: matrix.os == 'ubuntu-latest'
-        run: gh release upload "${{ github.ref_name }}" resources/helper/*.jar --clobber
+        # тег берётся из версии в package.json — так шаг работает и по тегу, и при ручном запуске
+        run: gh release upload "v$(node -p "require('./package.json').version")" resources/helper/*.jar --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

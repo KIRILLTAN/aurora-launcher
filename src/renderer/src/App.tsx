@@ -51,10 +51,14 @@ export default function App() {
 
   useEffect(() => {
     const off = bindEvents()
+    const offVisible = api.on<boolean>('win:visible', (v) => document.documentElement.classList.toggle('window-hidden', v === false))
     refresh()
       .catch((e) => useStore.getState().toast(String(e), 'error'))
       .finally(() => setReady(true))
-    return off
+    return () => {
+      off()
+      offVisible()
+    }
   }, [])
 
   const navIndex = NAV.findIndex((n) => n.id === page || (n.id === 'library' && page === 'instance'))

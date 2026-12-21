@@ -56,7 +56,7 @@ export default function HomePage() {
             </div>
             <div className="meta">
               <span className="chip accent">Minecraft {selected.mcVersion}</span>
-              <span className="chip"><LoaderIcon loader={selected.loader} size={13} /> {loaderLabel(selected.loader)} {selected.loaderVersion || ''}</span>
+              <span className="chip">{selected.engine === 'rust' ? 'Rust (Pomme)' : <><LoaderIcon loader={selected.loader} size={13} /> {loaderLabel(selected.loader)} {selected.loaderVersion || ''}</>}</span>
               <span className="chip">
                 <Clock size={11} /> {fmtPlaytime(selected.playTime)}
               </span>
@@ -109,7 +109,7 @@ export default function HomePage() {
               <div className="grow">
                 <div className="ellipsis" style={{ fontWeight: 600 }}>{i.name}</div>
                 <div className="small muted">
-                  {i.mcVersion} · {loaderLabel(i.loader)}
+                  {i.mcVersion} · {i.engine === 'rust' ? 'Pomme' : loaderLabel(i.loader)}
                   {running.includes(i.id) && <span style={{ color: 'var(--ok)' }}> · в игре</span>}
                 </div>
               </div>

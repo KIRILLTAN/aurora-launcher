@@ -10,13 +10,16 @@ export async function fetchImage(url: string): Promise<string> {
   if (!/^https?:/i.test(url)) {
     // локальный файл (скин оффлайн-аккаунта) — только из папки лаунчера
     const file = path.resolve(url.split('#')[0])
-    if (!file.startsWith(path.resolve(app.getPath('userData'), 'offline-skins'))) throw new Error('Недопустимый путь')
+    if (!file.startsWith(path.resolve(app.getPath('userData'), 'offline-skins') + path.sep)) throw new Error('Недопустимый путь')
     return 'data:image/png;base64,' + fs.readFileSync(file).toString('base64')
   }
   const res = await httpFetch(url, { headers: { 'User-Agent': USER_AGENT } })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   const buf = Buffer.from(await res.arrayBuffer())
-  return `data:${res.headers.get('content-type') || 'image/png'};base64,${buf.toString('base64')}`
+  // скин — маленькая картинка; гигантский ответ сервера не должен съесть память лаунчера
+  if (buf.length > 8 * 1048576) throw new Error('Файл слишком большой для скина')
+  const type = /^image\/[\w.+-]+$/.test(res.headers.get('content-type') || '') ? res.headers.get('content-type') : 'image/png'
+  return `data:${type};base64,${buf.toString('base64')}`
 }
 
 /** Скин игрока по нику: Mojang, затем Ely.by. */
