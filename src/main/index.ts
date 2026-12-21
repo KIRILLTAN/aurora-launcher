@@ -14,7 +14,7 @@ import * as curseforge from './catalog/curseforge'
 import * as packs from './catalog/modpacks'
 import { listVersions } from './minecraft/versions'
 import { listLoaderVersions } from './minecraft/loaders'
-import { launchInstance, stopInstance, runningIds, getLog, reinstallInstance } from './minecraft/launch'
+import { launchInstance, stopInstance, runningIds, getLog, reinstallInstance, changeLoaderVersion } from './minecraft/launch'
 import { askAi } from './crash/ai'
 import { getRemoteInfo, initUpdater, checkForUpdates, installUpdate, getUpdateStatus } from './remote'
 import { withTask, withCancellableTask, emit, cancelTask, setMainWindow } from './events'
@@ -121,6 +121,7 @@ const handlers: Record<string, Handler> = {
     return shell.openPath(dir)
   },
   'instances:reinstall': (id: string) => reinstallInstance(id),
+  'instances:changeLoader': (id: string, version: string) => changeLoaderVersion(id, version),
   'instances:export': async (id: string) => {
     const inst = instances.getInstance(id)
     const r = await dialog.showSaveDialog(win!, { defaultPath: `${inst.name}.mrpack`, filters: [{ name: 'Modrinth pack', extensions: ['mrpack'] }] })

@@ -57,6 +57,7 @@ export const api = {
   duplicateInstance: (id: string) => call<Instance>('instances:duplicate', id),
   openInstanceFolder: (id: string, sub?: string) => call('instances:openFolder', id, sub),
   reinstall: (id: string) => call('instances:reinstall', id),
+  changeLoader: (id: string, version: string) => call<Instance>('instances:changeLoader', id, version),
   exportInstance: (id: string) => call<boolean>('instances:export', id),
 
   launch: (id: string, accountId?: string, server?: string) => call('game:launch', id, accountId, server),

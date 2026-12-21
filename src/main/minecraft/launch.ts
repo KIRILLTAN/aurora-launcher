@@ -12,7 +12,7 @@ import { exists, ensureDir } from '../util/store'
 import { analyzeCrash } from '../crash/analyzer'
 import { cachedJavas, detectJavas, installJava, launchBinary, pickJava, probeJava, requiredJavaMajor } from '../java/java'
 import { installVersion, collectLibraries, clientJarPath, nativesDir, ensureAuthlibInjector } from './install'
-import { installLoader } from './loaders'
+import { installLoader, listLoaderVersions } from './loaders'
 import { optimizedJvmArgs, autoMemory } from './jvm'
 import { removeLegacyHelper } from '../helper'
 import { asciiPath, prepareOverlay } from '../overlay'
@@ -349,6 +349,32 @@ export async function reinstallInstance(id: string): Promise<void> {
     await ensureInstalled(inst, task, true)
     task.done()
   } catch (e) {
+    task.fail(e)
+    throw e
+  }
+}
+
+/**
+ * Смена версии загрузчика в готовой сборке. Моды, миры и настройки не трогаются;
+ * если новая версия не установилась — сборка возвращается к прежней.
+ */
+export async function changeLoaderVersion(id: string, loaderVersion: string): Promise<Instance> {
+  const inst = getInstance(id)
+  if (runningIds().includes(id)) throw new Error('Сборка запущена — сначала закройте игру')
+  if (inst.loader === 'vanilla') throw new Error('У ванильной сборки нет загрузчика')
+  if (inst.loaderVersion === loaderVersion) return inst
+  const available = await listLoaderVersions(inst.loader, inst.mcVersion)
+  if (!available.some((v) => v.version === loaderVersion)) throw new Error(`Версия ${loaderVersion} не подходит для Minecraft ${inst.mcVersion}`)
+  const prev = { loaderVersion: inst.loaderVersion, versionId: inst.versionId }
+  const task = new TaskHandle(`Смена загрузчика «${inst.name}» на ${loaderVersion}`, true)
+  try {
+    const next: Instance = { ...inst, loaderVersion, versionId: undefined }
+    await ensureInstalled(next, task)
+    task.done()
+    return getInstance(id)
+  } catch (e) {
+    // откат: прежняя версия остаётся рабочей (её файлы не удалялись)
+    saveInstance({ ...getInstance(id), ...prev })
     task.fail(e)
     throw e
   }

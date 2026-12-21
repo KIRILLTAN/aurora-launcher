@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Play, Square, FolderOpen, Copy, Trash2, RefreshCw, Package, Settings2, Terminal, Puzzle, Plus, Search, FileUp, Download, Image, Sun, UploadCloud, Zap, ArrowUpCircle, Globe2, Camera, Archive, Keyboard } from "lucide-react"
-import type { Instance, JavaInstall, ModInfo, ModUpdate, WorldInfo, ScreenshotInfo } from '@shared/types'
+import type { Instance, JavaInstall, LoaderVersion, ModInfo, ModUpdate, WorldInfo, ScreenshotInfo } from '@shared/types'
 import { api } from '../api'
 import { useStore, useLogs } from '../store'
 import { InstanceIcon, loaderLabel, fmtPlaytime, Switch, Spinner, Modal, LoaderIcon } from '../components/ui'
@@ -285,7 +285,9 @@ function SettingsTab({ inst }: { inst: Instance }) {
   const set = <K extends keyof Instance>(k: K, v: Instance[K]): void => setForm((f) => ({ ...f, [k]: v }))
   const save = async (): Promise<void> => {
     try {
-      await api.updateInstance(inst.id, form)
+      // версия игры и загрузчика меняются только через карточку «Загрузчик»
+      const { mcVersion: _mc, loader: _l, loaderVersion: _lv, versionId: _v, ...rest } = form
+      await api.updateInstance(inst.id, rest)
       toast('Настройки сохранены', 'success')
     } catch (e) {
       toast((e as Error).message, 'error')
@@ -295,6 +297,7 @@ function SettingsTab({ inst }: { inst: Instance }) {
 
   return (
     <div className="grid two">
+      {inst.loader !== 'vanilla' && <LoaderCard inst={inst} />}
       <div className="card pad col" style={{ gap: 14 }}>
         <h3>Общее</h3>
         <div className="field">
@@ -355,6 +358,72 @@ function SettingsTab({ inst }: { inst: Instance }) {
           <button className="btn primary" onClick={save}>Сохранить</button>
         </div>
       </div>
+    </div>
+  )
+}
+
+/** Смена версии загрузчика в уже созданной сборке. */
+function LoaderCard({ inst }: { inst: Instance }) {
+  const { toast, running } = useStore()
+  const [versions, setVersions] = useState<LoaderVersion[] | null>(null)
+  const [err, setErr] = useState('')
+  const [pick, setPick] = useState(inst.loaderVersion || '')
+  const [onlyStable, setOnlyStable] = useState(false)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    setVersions(null)
+    setErr('')
+    api.loaderVersions(inst.loader, inst.mcVersion).then(setVersions).catch((e) => setErr((e as Error).message))
+  }, [inst.id, inst.loader, inst.mcVersion])
+  useEffect(() => setPick(inst.loaderVersion || ''), [inst.loaderVersion])
+  const list = (versions || []).filter((v) => !onlyStable || v.stable || v.version === inst.loaderVersion)
+  const idx = (v?: string): number => (versions || []).findIndex((x) => x.version === v)
+  // списки идут от новых к старым: больший индекс — более старая версия
+  const older = !!pick && !!inst.loaderVersion && idx(pick) > idx(inst.loaderVersion) && idx(inst.loaderVersion) >= 0
+  const isRun = running.includes(inst.id)
+  const apply = async (): Promise<void> => {
+    setBusy(true)
+    try {
+      await api.changeLoader(inst.id, pick)
+      toast(`${loaderLabel(inst.loader)} ${pick} установлен`, 'success')
+    } catch (e) {
+      toast((e as Error).message, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="card pad col" style={{ gap: 14, gridColumn: '1 / -1' }}>
+      <h3 className="row" style={{ margin: 0 }}><LoaderIcon loader={inst.loader} size={18} /> Загрузчик {loaderLabel(inst.loader)}</h3>
+      <div className="row wrap">
+        <div className="field grow" style={{ minWidth: 260 }}>
+          <label>Версия загрузчика для Minecraft {inst.mcVersion}</label>
+          {err && <span className="small" style={{ color: 'var(--danger)' }}>Не удалось получить список версий: {err}</span>}
+          {!versions && !err && <div className="row muted"><Spinner /> Загрузка списка с официального сайта…</div>}
+          {versions && (
+            <select className="select" value={pick} onChange={(e) => setPick(e.target.value)} disabled={busy}>
+              {list.map((v) => (
+                <option key={v.version} value={v.version}>
+                  {v.version}{v.stable ? '' : ' (бета)'}{v.version === inst.loaderVersion ? ' — установлена' : ''}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+        <label className="row small muted" style={{ marginTop: 18 }}>
+          <Switch on={onlyStable} onChange={setOnlyStable} /> Только стабильные
+        </label>
+        <button className="btn primary" style={{ marginTop: 18 }} disabled={busy || isRun || !versions || !pick || pick === inst.loaderVersion} onClick={apply}>
+          {busy ? <Spinner /> : <RefreshCw size={15} />} Сменить версию
+        </button>
+      </div>
+      <span className="hint small muted">
+        {isRun
+          ? 'Закройте игру, чтобы сменить версию.'
+          : older
+            ? 'Выбрана более старая версия: некоторые моды могут требовать новее. Если что-то сломается — верните прежнюю.'
+            : 'Моды, миры и настройки сохраняются. Если установка не удастся, сборка останется на текущей версии.'}
+      </span>
     </div>
   )
 }
