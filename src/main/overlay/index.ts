@@ -36,7 +36,20 @@ export const DEFAULT_OVERLAY: OverlayConfig = {
   autoRefill: false,
   emergencyTotem: false,
   totemHp: 0,
-  totemBoth: true
+  totemBoth: true,
+  players: false,
+  playerRadius: 64,
+  playerExclude: [],
+  hitboxes: false,
+  hitboxColor: '#38c6ff',
+  hitboxHiddenColor: '#ff3d6e',
+  hitboxOpacity: 0.85,
+  hitboxBrightness: 1,
+  nametags: false,
+  nametagScale: 1,
+  nametagStyle: 'dark',
+  nametagHealth: true,
+  nametagDistance: true
 }
 
 interface Session {
@@ -310,6 +323,10 @@ const MENU: { key: MenuKey; label: string; values?: number[] }[] = [
   { key: 'emergencyTotem', label: 'Аварийный тотем' },
   { key: 'totemHp', label: 'Когда ставить тотем', values: [0, -1, 4, 6, 8, 10] },
   { key: 'totemBoth', label: 'Тотем и в правую руку при TNT' },
+  { key: 'players', label: 'Игроки рядом' },
+  { key: 'playerRadius', label: 'Радиус поиска игроков', values: [16, 32, 48, 64, 96, 128] },
+  { key: 'hitboxes', label: 'Хитбоксы игроков' },
+  { key: 'nametags', label: 'Ники над игроками всегда' },
   { key: 'coords', label: 'Координаты' },
   { key: 'fps', label: 'FPS' },
   { key: 'clock', label: 'Часы' },
@@ -321,7 +338,7 @@ const MENU: { key: MenuKey; label: string; values?: number[] }[] = [
 /** Настройки, которые нужны самому агенту в игре (полный экран, автоподмена) — меняются на лету. */
 function sendAgentConfig(s: Session): void {
   const cfg = overlayConfig()
-  if (s.socket && !s.socket.destroyed) s.socket.write(JSON.stringify({ borderless: cfg.borderless, refill: cfg.autoRefill, totem: cfg.emergencyTotem, totemHp: cfg.totemHp, totemBoth: cfg.totemBoth }) + '\n')
+  if (s.socket && !s.socket.destroyed) s.socket.write(JSON.stringify({ borderless: cfg.borderless, refill: cfg.autoRefill, totem: cfg.emergencyTotem, totemHp: cfg.totemHp, totemBoth: cfg.totemBoth, players: cfg.players || cfg.hitboxes || cfg.nametags, playerRadius: cfg.playerRadius }) + '\n')
 }
 
 /** Настройки помощника изменились в лаунчере — обновляем оверлей и агента. */

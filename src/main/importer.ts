@@ -2,7 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import yauzl from 'yauzl'
 import type { ImportPreview, Instance, LoaderType } from '@shared/types'
-import { createInstance, deleteInstance, gameDir, getInstance, saveInstance } from './instances'
+import { createInstance, discardInstance, gameDir, getInstance, saveInstance } from './instances'
 import { withCancellableTask, type TaskHandle } from './events'
 import { ensureDir, exists, safeJoin } from './util/store'
 import { CancelledError } from './util/cancel'
@@ -392,7 +392,7 @@ export async function importInstance(file: string, opts?: ImportOptions): Promis
       await ensureInstalled(getInstance(inst.id), t)
       return saveInstance({ ...getInstance(inst.id) })
     } catch (e) {
-      deleteInstance(inst.id)
+      discardInstance(inst.id)
       throw e
     }
   })

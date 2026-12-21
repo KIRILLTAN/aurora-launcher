@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { Account, CrashAnalysis, Instance, Task, UpdateStatus, GameLog, SyncStatus, SyncRemoteInstance, ImportPreview } from '@shared/types'
 import { api, type PublicSettings } from './api'
+import { applyCustomTheme, sanitizeTheme } from './theme'
 
 export type Page = 'home' | 'library' | 'instance' | 'catalog' | 'accounts' | 'java' | 'skins' | 'settings'
 
@@ -94,9 +95,11 @@ export const useStore = create<State>((set, get) => ({
   setCreateOpen: (createOpen) => set({ createOpen }),
 
   play: async (instanceId, server) => {
-    const { settings, accounts, toast } = get()
+    const { settings, accounts, instances, toast } = get()
     const acc = settings?.selectedAccount || accounts[0]?.id
-    if (!acc) {
+    // Pomme входит в аккаунт Microsoft сам, аккаунт лаунчера ему не нужен
+    const rust = instances.find((i) => i.id === instanceId)?.engine === 'rust'
+    if (!acc && !rust) {
       toast('Сначала добавьте аккаунт', 'error')
       set({ page: 'accounts' })
       return
@@ -114,6 +117,7 @@ export const useStore = create<State>((set, get) => ({
 function applyTheme(s: PublicSettings): void {
   const root = document.documentElement
   root.dataset.accent = s.accent
+  applyCustomTheme(root, s.accent === 'custom' ? sanitizeTheme(s.theme) : null)
   root.classList.toggle('reduced-effects', s.animations === 'reduced')
 }
 

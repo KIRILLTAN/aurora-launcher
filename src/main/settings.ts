@@ -21,6 +21,11 @@ function defaults(): Settings {
     curseforgeKey: '',
     anthropicKey: '',
     aiEnabled: true,
+    aiProvider: 'llm7',
+    aiCloudConsent: false,
+    llm7Key: '',
+    ollamaUrl: 'http://127.0.0.1:11434',
+    ollamaModel: '',
     accent: 'aurora',
     autoUpdate: true,
     autoJava: true,
@@ -43,7 +48,10 @@ let cache: Settings | null = null
 
 export function getSettings(): Settings {
   if (!cache) {
-    cache = { ...defaults(), ...readJson<Partial<Settings>>(file(), {}) }
+    const saved = readJson<Partial<Settings>>(file(), {})
+    cache = { ...defaults(), ...saved }
+    // у кого уже был ключ Claude — оставляем Claude, а не переключаем на LLM7
+    if (!saved.aiProvider && saved.anthropicKey) cache.aiProvider = 'claude'
     if (cache.jvmArgs === LEGACY_JVM) cache.jvmArgs = ''
     // разовые изменения значений по умолчанию для уже сохранённых настроек
     const done = cache.migrations || []
@@ -69,6 +77,7 @@ export function publicSettings(): Settings & { hasAnthropicKey: boolean; hasCurs
     ...s,
     anthropicKey: s.anthropicKey ? '••••' + s.anthropicKey.slice(-4) : '',
     curseforgeKey: s.curseforgeKey ? '••••' + s.curseforgeKey.slice(-4) : '',
+    llm7Key: s.llm7Key ? '••••' + s.llm7Key.slice(-4) : '',
     proxy: s.proxy ? { ...s.proxy, pass: s.proxy.pass ? '••••' : '' } : undefined,
     hasAnthropicKey: !!s.anthropicKey,
     hasCurseforgeKey: !!s.curseforgeKey

@@ -46,7 +46,9 @@ const C = {
   MINECART_TNT: 'net.minecraft.world.entity.vehicle.MinecartTNT',
   CREEPER: 'net.minecraft.world.entity.monster.Creeper',
   END_CRYSTAL: 'net.minecraft.world.entity.boss.enderdragon.EndCrystal',
-  WARDEN: 'net.minecraft.world.entity.monster.warden.Warden'
+  WARDEN: 'net.minecraft.world.entity.monster.warden.Warden',
+  AABB: 'net.minecraft.world.phys.AABB',
+  DELTA: 'net.minecraft.client.DeltaTracker'
 }
 
 const NEEDS: Need[] = [
@@ -105,6 +107,21 @@ const NEEDS: Need[] = [
   { cls: C.WINDOW, name: 'getScreenHeight', argc: 0 },
   { cls: C.WINDOW, name: 'getGuiScale', argc: 0 },
   ...['HEAD', 'CHEST', 'LEGS', 'FEET'].map((n) => ({ cls: C.SLOT, name: n, field: true })),
+  // игроки рядом, хитбоксы и ники
+  { cls: C.ENTITY, name: 'getScoreboardName', argc: 0 },
+  { cls: C.ENTITY, name: 'getBoundingBox', argc: 0 },
+  { cls: C.ENTITY, name: 'getPosition', argc: 1 },
+  { cls: C.ENTITY, name: 'isCrouching', argc: 0 },
+  { cls: C.ENTITY, name: 'isInvisible', argc: 0 },
+  { cls: C.ENTITY, name: 'isSpectator', argc: 0 },
+  { cls: C.LIVING, name: 'hasLineOfSight', argc: 1 },
+  { cls: C.LIVING, name: 'canSee', argc: 1 },
+  { cls: C.LIVING, name: 'getAbsorptionAmount', argc: 0 },
+  ...['minX', 'minY', 'minZ', 'maxX', 'maxY', 'maxZ'].map((n) => ({ cls: C.AABB, name: n, field: true })),
+  { cls: C.MC, name: 'getFrameTime', argc: 0 },
+  { cls: C.MC, name: 'getTimer', argc: 0 },
+  { cls: C.MC, name: 'getDeltaTracker', argc: 0 },
+  { cls: C.DELTA, name: 'getGameTimeDeltaPartialTick', argc: 1 },
   // предмет в правой руке и автоподмена
   { cls: C.LIVING, name: 'getMainHandItem', argc: 0 },
   { cls: C.ITEM, name: 'getDescriptionId', argc: 0 },
@@ -238,6 +255,30 @@ function parseTsrg(text: string): MemberTable {
   return t
 }
 
+/**
+ * Унаследованный метод: intermediary/SRG перечисляют метод только у класса, где он объявлен
+ * (например, Entity#getBoundingBox объявлен в интерфейсе EntityAccess). Иерархии классов здесь нет,
+ * поэтому ищем ту же пару «обф. имя + дескриптор» у всех классов. Если кандидатов несколько, отдаём их через «|»:
+ * агент проверит каждый по реальной иерархии класса — в одной иерархии переопределения носят одно имя,
+ * так что подойдёт ровно один.
+ */
+const inheritedIndex = new WeakMap<MemberTable, Map<string, Set<string>>>()
+function inherited(t: MemberTable, nameDesc: string): string | undefined {
+  let idx = inheritedIndex.get(t)
+  if (!idx) {
+    idx = new Map()
+    for (const [k, v] of t.methods) {
+      const key = k.slice(k.indexOf('.') + 1)
+      let set = idx.get(key)
+      if (!set) idx.set(key, (set = new Set()))
+      set.add(v)
+    }
+    inheritedIndex.set(t, idx)
+  }
+  const found = idx.get(nameDesc)
+  return found && found.size <= 32 ? [...found].join('|') : undefined
+}
+
 // ---------------- Сборка файла маппингов ----------------
 
 type Namespace = 'mojang' | 'official' | 'intermediary' | 'srg'
@@ -270,7 +311,7 @@ function findLibrary(prefix: string[], fileRe: RegExp): string | null {
 export async function buildOverlayMappings(inst: Instance, v: ResolvedVersion): Promise<{ file: string; ns: Namespace } | null> {
   const ns = overlayNamespace(inst, v)
   if (!ns) return null
-  const out = path.join(ensureDir(path.join(dirs.cache(), 'overlay')), `${v.id}-${ns}-v9.tsv`)
+  const out = path.join(ensureDir(path.join(dirs.cache(), 'overlay')), `${v.id}-${ns}-v12.tsv`)
   if (exists(out)) return { file: out, ns }
 
   const lines: string[] = []
@@ -313,7 +354,7 @@ export async function buildOverlayMappings(inst: Instance, v: ResolvedVersion): 
       const m = c.methods.find((x) => x.name === need.name && x.params.length === need.argc)
       if (!m) continue
       const desc = `(${m.params.map((p) => obfDesc(p, moj)).join('')})${obfDesc(m.ret, moj)}`
-      const name = ns === 'official' ? m.obf : table!.methods.get(`${owner}.${m.obf}${desc}`) || m.obf
+      const name = ns === 'official' ? m.obf : table!.methods.get(`${owner}.${m.obf}${desc}`) || inherited(table!, `${m.obf}${desc}`) || m.obf
       lines.push(`M\t${need.cls}#${need.name}#${need.argc}\t${name}`)
     }
   }

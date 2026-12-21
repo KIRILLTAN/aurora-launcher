@@ -2,6 +2,7 @@ import type {
   Account,
   CatalogItem,
   CatalogVersion,
+  AiStatus,
   CrashAnalysis,
   Instance,
   JavaInstall,
@@ -9,6 +10,7 @@ import type {
   LoaderType,
   LoaderVersion,
   McVersion,
+  PommeInfo,
   ModInfo,
   RemoteInfo,
   Settings,
@@ -19,7 +21,11 @@ import type {
   ModUpdate,
   WorldInfo,
   ScreenshotInfo,
-  ImportPreview
+  ImportPreview,
+  DownloadSource,
+  InstallCompat,
+  InstallResult,
+  MirrorHealth
 } from '@shared/types'
 
 const call = <T,>(channel: string, ...args: unknown[]): Promise<T> => window.aurora.invoke(channel, ...args) as Promise<T>
@@ -52,18 +58,24 @@ export const api = {
   instances: () => call<Instance[]>('instances:list'),
   instance: (id: string) => call<Instance>('instances:get', id),
   createInstance: (data: Omit<Instance, 'id' | 'createdAt'>) => call<Instance>('instances:create', data),
+  rustCopy: (id: string) => call<Instance>('instances:rustCopy', id),
+  pommeInfo: () => call<PommeInfo>('pomme:info'),
   updateInstance: (id: string, patch: Partial<Instance>) => call<Instance>('instances:update', id, patch),
   deleteInstance: (id: string) => call('instances:delete', id),
   duplicateInstance: (id: string) => call<Instance>('instances:duplicate', id),
   openInstanceFolder: (id: string, sub?: string) => call('instances:openFolder', id, sub),
   reinstall: (id: string) => call('instances:reinstall', id),
+  changeLoader: (id: string, version: string) => call<Instance>('instances:changeLoader', id, version),
   exportInstance: (id: string) => call<boolean>('instances:export', id),
 
   launch: (id: string, accountId?: string, server?: string) => call('game:launch', id, accountId, server),
   stop: (id: string) => call('game:stop', id),
   running: () => call<string[]>('game:running'),
   gameLog: (id: string) => call<string[]>('game:log', id),
-  askAi: (instanceId: string, analysis: CrashAnalysis, javaInfo: string) => call<string>('crash:ai', instanceId, analysis, javaInfo),
+  askAi: (instanceId: string, analysis: CrashAnalysis, javaInfo: string, consent: boolean) => call<string>('crash:ai', instanceId, analysis, javaInfo, consent),
+  aiPreview: (instanceId: string, analysis: CrashAnalysis, javaInfo: string) => call<string>('crash:aiPreview', instanceId, analysis, javaInfo),
+  aiStatus: () => call<AiStatus>('crash:aiStatus'),
+  analyzeLastCrash: (instanceId: string) => call<CrashAnalysis | null>('crash:analyzeLast', instanceId),
 
   mods: (id: string) => call<ModInfo[]>('mods:list', id),
   toggleMod: (id: string, file: string, enabled: boolean) => call<string>('mods:toggle', id, file, enabled),
@@ -77,8 +89,15 @@ export const api = {
   catalogVersions: (source: 'modrinth' | 'curseforge', projectId: string, mc?: string, loader?: string) =>
     call<CatalogVersion[]>('catalog:versions', source, projectId, mc, loader),
   installPack: (source: 'modrinth' | 'curseforge', projectId: string, versionId?: string) => call<Instance>('catalog:installPack', source, projectId, versionId),
-  installProject: (source: 'modrinth' | 'curseforge', instanceId: string, projectId: string, type: Exclude<CatalogType, 'modpack'>, versionId?: string) =>
-    call<string[]>('catalog:installProject', source, instanceId, projectId, type, versionId),
+  installProject: (
+    source: 'modrinth' | 'curseforge',
+    instanceId: string,
+    projectId: string,
+    type: Exclude<CatalogType, 'modpack'>,
+    opts: { versionId?: string; deps?: boolean; force?: boolean } = {}
+  ) => call<InstallResult>('catalog:installProject', source, instanceId, projectId, type, opts),
+  compat: (source: 'modrinth' | 'curseforge', projectId: string, type: Exclude<CatalogType, 'modpack'>) =>
+    call<InstallCompat[]>('catalog:compat', source, projectId, type),
   importFile: (file: string) => call<Instance>('catalog:importFile', file),
   installUrl: (url: string, name?: string) => call<Instance>('catalog:installUrl', url, name),
   importInspect: (file: string) => call<ImportPreview>('import:inspect', file),
@@ -109,6 +128,7 @@ export const api = {
   uploadSkin: (accountId: string, data: string, slim: boolean) => call('skins:uploadMs', accountId, data, slim),
   setOfflineSkin: (accountId: string, data: string, slim: boolean) => call('skins:setOffline', accountId, data, slim),
   netTest: () => call<{ name: string; ok: boolean; ms: number; error?: string }[]>('net:test'),
+  netSources: () => call<{ sources: DownloadSource[]; mirrors: Record<'MCIM' | 'BMCLAPI', MirrorHealth> }>('net:sources'),
   shaderStatus: (id: string) => call<{ supported: boolean; installed?: string; reason?: string }>('shaders:status', id),
   ensureShaders: (id: string) => call<string[]>('shaders:ensure', id),
   openSkinsFolder: () => call('skins:openFolder'),

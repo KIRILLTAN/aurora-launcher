@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, Play, Square, FolderOpen, Copy, Trash2, RefreshCw, Package, Settings2, Terminal, Puzzle, Plus, Search, FileUp, Download, Image, Sun, UploadCloud, Zap, ArrowUpCircle, Globe2, Camera, Archive, Keyboard } from "lucide-react"
-import type { Instance, JavaInstall, ModInfo, ModUpdate, WorldInfo, ScreenshotInfo } from '@shared/types'
+import { ArrowLeft, Play, Square, FolderOpen, Copy, Trash2, RefreshCw, Package, Settings2, Terminal, Puzzle, Plus, Search, FileUp, Download, Image, Sun, UploadCloud, Zap, ArrowUpCircle, Globe2, Camera, Archive, Keyboard, Wrench, ExternalLink } from "lucide-react"
+import type { Instance, JavaInstall, LoaderVersion, ModInfo, ModUpdate, WorldInfo, ScreenshotInfo, PommeInfo } from '@shared/types'
 import { api } from '../api'
 import { useStore, useLogs } from '../store'
 import { InstanceIcon, loaderLabel, fmtPlaytime, Switch, Spinner, Modal, LoaderIcon } from '../components/ui'
@@ -43,7 +43,9 @@ export default function InstancePage() {
           <h1 style={{ margin: 0, fontSize: 26 }}>{inst.name}</h1>
           <div className="row wrap" style={{ marginTop: 8 }}>
             <span className="chip accent">Minecraft {inst.mcVersion}</span>
-            <span className="chip"><LoaderIcon loader={inst.loader} size={13} /> {loaderLabel(inst.loader)} {inst.loaderVersion || ''}</span>
+            {inst.engine === 'rust'
+              ? <span className="chip accent">Rust-движок Pomme</span>
+              : <span className="chip"><LoaderIcon loader={inst.loader} size={13} /> {loaderLabel(inst.loader)} {inst.loaderVersion || ''}</span>}
             <span className="chip">Наиграно: {fmtPlaytime(inst.playTime)}</span>
             {inst.source?.name && <span className="chip">{inst.source.type}: {inst.source.name}</span>}
             {settings?.helperEnabled && helperOk && <span className="chip ok"><Keyboard size={11} /> F6 помощник</span>}
@@ -58,7 +60,7 @@ export default function InstancePage() {
           <button className="btn icon" title="Открыть папку" onClick={() => api.openInstanceFolder(inst.id)}><FolderOpen size={17} /></button>
           <button className="btn icon" title="Экспорт в .mrpack" onClick={() => api.exportInstance(inst.id).then((ok) => ok && toast('Сборка экспортирована', 'success')).catch((e) => toast(e.message, 'error'))}><Download size={17} /></button>
           <button className="btn icon" title="Дублировать" onClick={() => api.duplicateInstance(inst.id).then(() => toast('Копия создана', 'success'))}><Copy size={17} /></button>
-          <button className="btn icon" title="Переустановить версию" onClick={() => api.reinstall(inst.id).then(() => toast('Версия переустановлена', 'success')).catch((e) => toast(e.message, 'error'))}><RefreshCw size={17} /></button>
+          <button className="btn icon" title={inst.engine === 'rust' ? 'Проверить обновление Pomme' : 'Переустановить версию'} onClick={() => api.reinstall(inst.id).then(() => toast(inst.engine === 'rust' ? 'Pomme обновлён' : 'Версия переустановлена', 'success')).catch((e) => toast(e.message, 'error'))}><RefreshCw size={17} /></button>
           <button className="btn icon danger" title="Удалить" onClick={() => setConfirmDelete(true)}><Trash2 size={17} /></button>
           {isRun ? (
             <button className="btn lg danger" onClick={() => api.stop(inst.id)}><Square size={16} /> Закрыть</button>
@@ -72,7 +74,7 @@ export default function InstancePage() {
         {inst.loader !== 'vanilla' && <button className={tab === 'mods' ? 'active' : ''} onClick={() => setTab('mods')}><Puzzle size={15} /> Моды</button>}
         <button className={tab === 'resourcepacks' ? 'active' : ''} onClick={() => setTab('resourcepacks')}><Image size={15} /> Ресурспаки</button>
         <button className={tab === 'shaders' ? 'active' : ''} onClick={() => setTab('shaders')}><Sun size={15} /> Шейдеры</button>
-        <button className={tab === "worlds" ? "active" : ""} onClick={() => setTab("worlds")}><Globe2 size={15} /> Миры</button>
+        {inst.engine !== 'rust' && <button className={tab === "worlds" ? "active" : ""} onClick={() => setTab("worlds")}><Globe2 size={15} /> Миры</button>}
         <button className={tab === "screenshots" ? "active" : ""} onClick={() => setTab("screenshots")}><Camera size={15} /> Скриншоты</button>
         <button className={tab === 'settings' ? 'active' : ''} onClick={() => setTab('settings')}><Settings2 size={15} /> Настройки</button>
         <button className={tab === 'console' ? 'active' : ''} onClick={() => setTab('console')}><Terminal size={15} /> Консоль {isRun && <span className="chip ok">live</span>}</button>
@@ -95,7 +97,21 @@ export default function InstancePage() {
           footer={
             <>
               <button className="btn ghost" onClick={() => setConfirmDelete(false)}>Отмена</button>
-              <button className="btn danger" onClick={async () => { await api.deleteInstance(inst.id); setConfirmDelete(false); go('library') }}>
+              <button
+                className="btn danger"
+                disabled={isRun}
+                title={isRun ? 'Сначала закройте игру' : undefined}
+                onClick={async () => {
+                  try {
+                    await api.deleteInstance(inst.id)
+                    setConfirmDelete(false)
+                    go('library')
+                    toast(`Сборка «${inst.name}» удаляется — прогресс внизу`)
+                  } catch (e) {
+                    toast((e as Error).message, 'error')
+                  }
+                }}
+              >
                 <Trash2 size={15} /> Удалить навсегда
               </button>
             </>
@@ -271,7 +287,9 @@ function SettingsTab({ inst }: { inst: Instance }) {
   const set = <K extends keyof Instance>(k: K, v: Instance[K]): void => setForm((f) => ({ ...f, [k]: v }))
   const save = async (): Promise<void> => {
     try {
-      await api.updateInstance(inst.id, form)
+      // версия игры и загрузчика меняются только через карточку «Загрузчик»
+      const { mcVersion: _mc, loader: _l, loaderVersion: _lv, versionId: _v, ...rest } = form
+      await api.updateInstance(inst.id, rest)
       toast('Настройки сохранены', 'success')
     } catch (e) {
       toast((e as Error).message, 'error')
@@ -281,6 +299,8 @@ function SettingsTab({ inst }: { inst: Instance }) {
 
   return (
     <div className="grid two">
+      {inst.loader !== 'vanilla' && <LoaderCard inst={inst} />}
+      <EngineCard inst={inst} />
       <div className="card pad col" style={{ gap: 14 }}>
         <h3>Общее</h3>
         <div className="field">
@@ -291,7 +311,7 @@ function SettingsTab({ inst }: { inst: Instance }) {
           <label>Иконка (ссылка на картинку)</label>
           <input className="input" value={form.icon || ''} placeholder="https://…" onChange={(e) => set('icon', e.target.value || undefined)} />
         </div>
-        <div className="field">
+        {inst.engine !== 'rust' && <div className="field">
           <label className="row">
             {!form.memoryMax && settings?.memoryAuto ? 'Память: авто (лаунчер подберёт по модам)' : `Память: ${memMax} МБ (${(memMax / 1024).toFixed(1)} ГБ)`}
             <span className="grow" />
@@ -299,7 +319,7 @@ function SettingsTab({ inst }: { inst: Instance }) {
           </label>
           <input type="range" min={1024} max={Math.max(4096, Math.floor(totalMem * 0.75 / 512) * 512)} step={512} value={memMax} onChange={(e) => set('memoryMax', parseInt(e.target.value))} />
           <span className="hint">Ванилле хватает 2–3 ГБ, модпакам — 6–8 ГБ. В системе {Math.round(totalMem / 1024)} ГБ.</span>
-        </div>
+        </div>}
         <div className="row">
           <div className="field grow">
             <label>Ширина окна</label>
@@ -310,11 +330,12 @@ function SettingsTab({ inst }: { inst: Instance }) {
             <input className="input" type="number" value={form.height || ''} placeholder={String(settings?.height || 720)} onChange={(e) => set('height', parseInt(e.target.value) || undefined)} />
           </div>
         </div>
-        <div className="row">
+        {inst.engine !== 'rust' && <div className="row">
           <Switch on={!!form.fullscreen} onChange={(v) => set('fullscreen', v)} /> Полноэкранный режим
-        </div>
+        </div>}
+        {inst.engine === 'rust' && <div className="row" style={{ justifyContent: 'flex-end' }}><button className="btn primary" onClick={save}>Сохранить</button></div>}
       </div>
-      <div className="card pad col" style={{ gap: 14 }}>
+      {inst.engine !== 'rust' && <div className="card pad col" style={{ gap: 14 }}>
         <h3>Java и запуск</h3>
         <div className="field">
           <label>Java</label>
@@ -340,7 +361,121 @@ function SettingsTab({ inst }: { inst: Instance }) {
         <div className="row" style={{ justifyContent: 'flex-end' }}>
           <button className="btn primary" onClick={save}>Сохранить</button>
         </div>
+      </div>}
+    </div>
+  )
+}
+
+/** Движок сборки: у Rust-сборки — сведения о Pomme, у Java-сборки — копия на Rust, если версия подходит. */
+function EngineCard({ inst }: { inst: Instance }) {
+  const { toast, refreshInstances, go } = useStore()
+  const [info, setInfo] = useState<PommeInfo>()
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    api.pommeInfo().then(setInfo).catch(() => undefined)
+  }, [inst.id])
+  if (!info) return null
+  if (inst.engine === 'rust') {
+    return (
+      <div className="card pad col" style={{ gap: 10 }}>
+        <h3>Движок: Rust (Pomme)</h3>
+        <span className="small muted">
+          {info.installed ? `Установлен Pomme ${info.version}.` : 'Pomme скачается с GitHub при первом запуске.'} Лаунчер раз в 6 часов проверяет новую версию; кнопка ⟳ вверху проверит сейчас.
+        </span>
+        <span className="small muted">
+          Заходит на серверы {info.versions[info.versions.length - 1]}–{info.versions[0]} (через «Серверы» или в самой игре). Ресурспаки и шейдеры (формат OptiFine/Iris) ставятся из каталога. Вход — только аккаунтом Microsoft с купленной Java Edition, в окне самого Pomme (аккаунт лаунчера ему не передаётся, оффлайн и Ely.by не подходят). Моды Java, помощник F6 и аргументы JVM здесь не работают. Одиночные миры Pomme хранит в своём формате.
+        </span>
+        <button className="btn ghost sm" style={{ alignSelf: 'flex-start' }} onClick={() => api.openUrl('https://github.com/PommeMC/Client')}><ExternalLink size={13} /> Pomme на GitHub</button>
       </div>
+    )
+  }
+  if (!info.supported || !info.versions.includes(inst.mcVersion)) return null
+  const copy = async (): Promise<void> => {
+    setBusy(true)
+    try {
+      const c = await api.rustCopy(inst.id)
+      await refreshInstances()
+      toast(`Создана сборка «${c.name}» на Rust-движке`, 'success')
+      go('instance', c.id)
+    } catch (e) {
+      toast((e as Error).message, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="card pad col" style={{ gap: 10 }}>
+      <h3>Rust-движок (Pomme)</h3>
+      <span className="small muted">
+        Minecraft {inst.mcVersion} можно запускать и на Pomme — клиенте на Rust и Vulkan без Java. Движок готовой сборки не меняется (миры Java и Pomme несовместимы), поэтому создаётся отдельная копия: в неё перенесутся ресурспаки и шейдеры, а моды и миры останутся здесь. Для игры на Pomme нужен аккаунт Microsoft с купленной Java Edition.
+      </span>
+      <button className="btn sm" style={{ alignSelf: 'flex-start' }} disabled={busy} onClick={copy}>{busy ? <Spinner /> : <Copy size={14} />} Создать копию на Rust</button>
+    </div>
+  )
+}
+
+/** Смена версии загрузчика в уже созданной сборке. */
+function LoaderCard({ inst }: { inst: Instance }) {
+  const { toast, running } = useStore()
+  const [versions, setVersions] = useState<LoaderVersion[] | null>(null)
+  const [err, setErr] = useState('')
+  const [pick, setPick] = useState(inst.loaderVersion || '')
+  const [onlyStable, setOnlyStable] = useState(false)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    setVersions(null)
+    setErr('')
+    api.loaderVersions(inst.loader, inst.mcVersion).then(setVersions).catch((e) => setErr((e as Error).message))
+  }, [inst.id, inst.loader, inst.mcVersion])
+  useEffect(() => setPick(inst.loaderVersion || ''), [inst.loaderVersion])
+  const list = (versions || []).filter((v) => !onlyStable || v.stable || v.version === inst.loaderVersion)
+  const idx = (v?: string): number => (versions || []).findIndex((x) => x.version === v)
+  // списки идут от новых к старым: больший индекс — более старая версия
+  const older = !!pick && !!inst.loaderVersion && idx(pick) > idx(inst.loaderVersion) && idx(inst.loaderVersion) >= 0
+  const isRun = running.includes(inst.id)
+  const apply = async (): Promise<void> => {
+    setBusy(true)
+    try {
+      await api.changeLoader(inst.id, pick)
+      toast(`${loaderLabel(inst.loader)} ${pick} установлен`, 'success')
+    } catch (e) {
+      toast((e as Error).message, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="card pad col" style={{ gap: 14, gridColumn: '1 / -1' }}>
+      <h3 className="row" style={{ margin: 0 }}><LoaderIcon loader={inst.loader} size={18} /> Загрузчик {loaderLabel(inst.loader)}</h3>
+      <div className="row wrap">
+        <div className="field grow" style={{ minWidth: 260 }}>
+          <label>Версия загрузчика для Minecraft {inst.mcVersion}</label>
+          {err && <span className="small" style={{ color: 'var(--danger)' }}>Не удалось получить список версий: {err}</span>}
+          {!versions && !err && <div className="row muted"><Spinner /> Загрузка списка с официального сайта…</div>}
+          {versions && (
+            <select className="select" value={pick} onChange={(e) => setPick(e.target.value)} disabled={busy}>
+              {list.map((v) => (
+                <option key={v.version} value={v.version}>
+                  {v.version}{v.stable ? '' : ' (бета)'}{v.version === inst.loaderVersion ? ' — установлена' : ''}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+        <label className="row small muted" style={{ marginTop: 18 }}>
+          <Switch on={onlyStable} onChange={setOnlyStable} /> Только стабильные
+        </label>
+        <button className="btn primary" style={{ marginTop: 18 }} disabled={busy || isRun || !versions || !pick || pick === inst.loaderVersion} onClick={apply}>
+          {busy ? <Spinner /> : <RefreshCw size={15} />} Сменить версию
+        </button>
+      </div>
+      <span className="hint small muted">
+        {isRun
+          ? 'Закройте игру, чтобы сменить версию.'
+          : older
+            ? 'Выбрана более старая версия: некоторые моды могут требовать новее. Если что-то сломается — верните прежнюю.'
+            : 'Моды, миры и настройки сохраняются. Если установка не удастся, сборка останется на текущей версии.'}
+      </span>
     </div>
   )
 }
@@ -349,7 +484,23 @@ function ConsoleTab({ inst }: { inst: Instance }) {
   const live = useLogs((s) => s.logs[inst.id])
   const [history, setHistory] = useState<string[]>([])
   const [filter, setFilter] = useState('')
+  const [analyzing, setAnalyzing] = useState(false)
+  const { setCrash, toast } = useStore()
   const ref = useRef<HTMLDivElement>(null)
+  // разбор последнего краша, даже если игра упала, когда лаунчер был закрыт
+  const analyzeLast = async (): Promise<void> => {
+    setAnalyzing(true)
+    try {
+      const a = await api.analyzeLastCrash(inst.id)
+      if (!a) toast('Логов и краш-репортов этой сборки пока нет')
+      else if (!a.crashReport && a.causes.every((c) => c.severity === 'low')) toast('В последнем запуске краша не найдено')
+      else setCrash({ ...a, title: a.title, summary: a.summary })
+    } catch (e) {
+      toast((e as Error).message, 'error')
+    } finally {
+      setAnalyzing(false)
+    }
+  }
   useEffect(() => {
     if (!live?.length) api.gameLog(inst.id).then(setHistory)
   }, [inst.id])
@@ -369,6 +520,7 @@ function ConsoleTab({ inst }: { inst: Instance }) {
         <span className="grow" />
         <button className="btn" onClick={() => navigator.clipboard.writeText(lines.map((l) => l.line).join('\n'))}><Copy size={15} /> Копировать</button>
         <button className="btn" onClick={() => api.openInstanceFolder(inst.id, 'logs')}><FolderOpen size={15} /> Логи</button>
+        <button className="btn" disabled={analyzing} onClick={analyzeLast}>{analyzing ? <Spinner /> : <Wrench size={15} />} Разобрать последний краш</button>
       </div>
       <div className="console" ref={ref}>
         {shown.length === 0 && <span className="muted">Лог появится после запуска игры.</span>}

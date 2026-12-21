@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Boxes, Compass, FileArchive, Search, Sparkles } from 'lucide-react'
-import type { LoaderType, LoaderVersion, McVersion } from '@shared/types'
+import { Boxes, Compass, FileArchive, Search, Sparkles, Coffee, Cog } from 'lucide-react'
+import type { GameEngine, LoaderType, LoaderVersion, McVersion, PommeInfo } from '@shared/types'
 import { api } from '../api'
 import { useStore } from '../store'
 import { Modal, LOADERS, LoaderIcon, Spinner, Switch } from '../components/ui'
@@ -26,9 +26,14 @@ export default function CreateInstanceDialog() {
   const [nameTouched, setNameTouched] = useState(false)
   const [busy, setBusy] = useState(false)
   const [over, setOver] = useState(false)
+  const [engine, setEngine] = useState<GameEngine>('java')
+  const [pomme, setPomme] = useState<PommeInfo>()
+  const rust = engine === 'rust'
+  const rustOk = !!pomme?.supported && !!mc && pomme.versions.includes(mc)
   const close = (): void => setCreateOpen(false)
 
   useEffect(() => {
+    api.pommeInfo().then(setPomme).catch(() => undefined)
     api.versions().then((v) => {
       setVersions(v)
       setMc(v.find((x) => x.type === 'release')?.id)
@@ -36,7 +41,7 @@ export default function CreateInstanceDialog() {
   }, [])
 
   useEffect(() => {
-    if (!mc || loader === 'vanilla') {
+    if (!mc || loader === 'vanilla' || rust) {
       setLoaderVersions(null)
       return
     }
@@ -48,29 +53,34 @@ export default function CreateInstanceDialog() {
         setLoaderVersion((l.find((x) => x.stable) || l[0])?.version || '')
       })
       .catch((e) => setLvErr(e.message))
-  }, [mc, loader])
+  }, [mc, loader, rust])
 
   useEffect(() => {
-    if (!nameTouched && mc) setName(`${loader === 'vanilla' ? 'Minecraft' : LOADERS.find((l) => l.id === loader)!.label} ${mc}`)
-  }, [mc, loader, nameTouched])
+    if (!nameTouched && mc) setName(rust ? `Pomme ${mc}` : `${loader === 'vanilla' ? 'Minecraft' : LOADERS.find((l) => l.id === loader)!.label} ${mc}`)
+  }, [mc, loader, nameTouched, rust])
 
   const shown = useMemo(() => {
     if (!versions) return []
     return versions.filter((v) => {
       if (q && !v.id.includes(q)) return false
+      // Rust-движок — только версии, на которые умеет заходить Pomme
+      if (rust) return !!pomme?.versions.includes(v.id)
       if (filter === 'all') return true
       if (filter === 'release') return v.type === 'release'
       if (filter === 'snapshot') return v.type === 'snapshot'
       return v.type === 'old_beta' || v.type === 'old_alpha'
     })
-  }, [versions, filter, q])
+  }, [versions, filter, q, rust, pomme])
 
   const create = async (): Promise<void> => {
     if (!mc) return
-    if (loader !== 'vanilla' && !loaderVersion) return toast(`Для ${mc} нет версий ${loader}`, 'error')
+    if (rust && !rustOk) return toast(`Pomme не поддерживает Minecraft ${mc}`, 'error')
+    if (!rust && loader !== 'vanilla' && !loaderVersion) return toast(`Для ${mc} нет версий ${loader}`, 'error')
     setBusy(true)
     try {
-      const inst = await api.createInstance({ name: name.trim() || mc, mcVersion: mc, loader, loaderVersion: loader === 'vanilla' ? undefined : loaderVersion, cleanInstall: clean || undefined })
+      const inst = rust
+        ? await api.createInstance({ name: name.trim() || mc, mcVersion: mc, loader: 'vanilla', engine: 'rust' })
+        : await api.createInstance({ name: name.trim() || mc, mcVersion: mc, loader, loaderVersion: loader === 'vanilla' ? undefined : loaderVersion, cleanInstall: clean || undefined })
       setSettings(await api.settings())
       await refreshInstances()
       toast(`Сборка «${inst.name}» создана. Файлы игры скачаются при первом запуске.`, 'success')
@@ -98,7 +108,7 @@ export default function CreateInstanceDialog() {
         tab === 'version' ? (
           <>
             <button className="btn ghost" onClick={close}>Отмена</button>
-            <button className="btn primary" disabled={!mc || busy || (loader !== 'vanilla' && !loaderVersion)} onClick={create}>
+            <button className="btn primary" disabled={!mc || busy || (rust ? !rustOk : loader !== 'vanilla' && !loaderVersion)} onClick={create}>
               {busy && <Spinner />} Создать сборку
             </button>
           </>
@@ -120,12 +130,12 @@ export default function CreateInstanceDialog() {
                 <input className="input" placeholder="Поиск версии" value={q} onChange={(e) => setQ(e.target.value)} />
               </div>
             </div>
-            <div className="seg" style={{ alignSelf: 'flex-start' }}>
+            {!rust && <div className="seg" style={{ alignSelf: 'flex-start' }}>
               <button className={filter === 'release' ? 'active' : ''} onClick={() => setFilter('release')}>Релизы</button>
               <button className={filter === 'snapshot' ? 'active' : ''} onClick={() => setFilter('snapshot')}>Снапшоты</button>
               <button className={filter === 'old' ? 'active' : ''} onClick={() => setFilter('old')}>Beta/Alpha</button>
               <button className={filter === 'all' ? 'active' : ''} onClick={() => setFilter('all')}>Все версии</button>
-            </div>
+            </div>}
             {!versions && !vErr && <div className="row muted"><Spinner /> Загрузка версий…</div>}
             {vErr && <div style={{ color: 'var(--danger)' }}>{vErr}</div>}
             <div className="version-list">
@@ -145,6 +155,20 @@ export default function CreateInstanceDialog() {
               <input className="input" value={name} onChange={(e) => (setName(e.target.value), setNameTouched(true))} />
             </div>
             <div className="field">
+              <label>Игровой движок</label>
+              <div className="seg" style={{ alignSelf: 'flex-start' }}>
+                <button className={!rust ? 'active' : ''} onClick={() => setEngine('java')}><Coffee size={14} /> Java (обычный)</button>
+                <button className={rust ? 'active' : ''} disabled={!pomme?.supported} title={pomme && !pomme.supported ? 'Для этой системы нет сборки Pomme' : undefined} onClick={() => { setEngine('rust'); if (mc && pomme && !pomme.versions.includes(mc)) setMc(pomme.versions.find((x) => versions?.some((v) => v.id === x))) }}>
+                  <Cog size={14} /> Rust (Pomme)
+                </button>
+              </div>
+              {rust && (
+                <div className="small muted" style={{ marginTop: 6 }}>
+                  Pomme — отдельный клиент Minecraft: Java Edition на Rust и Vulkan (без Java). Заходит на обычные серверы {pomme?.versions[pomme.versions.length - 1]}–{pomme?.versions[0]}. Играть можно только с аккаунтом Microsoft, где куплена Java Edition: Pomme просит войти в своём окне, оффлайн-аккаунты и Ely.by он не принимает. Моды Java (Fabric, Forge…) и помощник F6 не работают — только ресурспаки и шейдеры. Одиночные миры у Pomme свои, миры Java туда не переносятся. Проект в активной разработке: возможны ошибки.
+                </div>
+              )}
+            </div>
+            {!rust && <div className="field">
               <label>Загрузчик модов</label>
               <div className="loader-pick">
                 {LOADERS.map((l) => (
@@ -154,8 +178,8 @@ export default function CreateInstanceDialog() {
                   </button>
                 ))}
               </div>
-            </div>
-            {loader !== 'vanilla' && (
+            </div>}
+            {!rust && loader !== 'vanilla' && (
               <div className="field">
                 <label>Версия {LOADERS.find((l) => l.id === loader)?.label}</label>
                 {!loaderVersions && !lvErr && <div className="row muted"><Spinner /> Загрузка…</div>}
@@ -172,16 +196,16 @@ export default function CreateInstanceDialog() {
                 )}
               </div>
             )}
-            <div className="row" style={{ justifyContent: 'space-between', gap: 14 }}>
+            {!rust && <div className="row" style={{ justifyContent: 'space-between', gap: 14 }}>
               <div>
                 <div style={{ fontWeight: 600 }}>Скачать заново</div>
                 <div className="small muted">Не брать уже скачанные файлы этой версии, а скачать и проверить их заново. Моды, миры и настройки у каждой сборки и так свои.</div>
               </div>
               <Switch on={clean} onChange={setClean} />
-            </div>
+            </div>}
             <div className="card pad small muted">
               Minecraft <b style={{ color: 'var(--text)' }}>{mc || '—'}</b>
-              {loader !== 'vanilla' && <> + {LOADERS.find((l) => l.id === loader)?.label} {loaderVersion}</>}. Нужная Java подберётся и скачается автоматически.
+              {rust ? <> на движке Pomme{pomme?.installed ? ` ${pomme.version}` : ''}. {pomme?.installed ? 'Pomme уже скачан.' : 'Pomme и файлы игры скачаются при первом запуске.'}</> : <>{loader !== 'vanilla' && <> + {LOADERS.find((l) => l.id === loader)?.label} {loaderVersion}</>}. Нужная Java подберётся и скачается автоматически.</>}
             </div>
           </div>
         </div>

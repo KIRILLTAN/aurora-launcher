@@ -52,6 +52,9 @@ public final class Agent {
     static volatile double totemHp = 0;
     /** при TNT рядом — тотем и в правую руку: игра проверяет обе руки, так переживаются два взрыва подряд */
     static volatile boolean totemBoth = true;
+    /** игроки рядом (список, хитбоксы, ники): включается, если нужна хотя бы одна из трёх функций */
+    static volatile boolean playersOn;
+    static volatile double playerRadius = 64;
 
     public static void premain(String args, Instrumentation instrumentation) {
         inst = instrumentation;
@@ -149,7 +152,11 @@ public final class Agent {
         Method found = null;
         Class<?> c = cls(moj);
         String runtime = MEM.getOrDefault(moj + "#" + name + "#" + argc, name);
-        if (c != null) found = findMethod(c, runtime, argc, new HashSet<Class<?>>());
+        // унаследованный метод может прийти списком кандидатов «a|b|c» — в иерархии класса есть только один
+        if (c != null) for (String n : runtime.split("\\|")) {
+            found = findMethod(c, n, argc, new HashSet<Class<?>>());
+            if (found != null) break;
+        }
         if (found != null) access(found);
         else missing.add(moj + "." + name);
         byArgc[argc] = found == null ? NONE : found;
@@ -291,6 +298,8 @@ public final class Agent {
     static final String CREEPER = "net.minecraft.world.entity.monster.Creeper";
     static final String END_CRYSTAL = "net.minecraft.world.entity.boss.enderdragon.EndCrystal";
     static final String WARDEN = "net.minecraft.world.entity.monster.warden.Warden";
+    static final String AABB = "net.minecraft.world.phys.AABB";
+    static final String DELTA = "net.minecraft.client.DeltaTracker";
 
     // ---------------- Главный цикл ----------------
 
@@ -390,6 +399,9 @@ public final class Agent {
                     if (line.contains("\"totemBoth\":")) totemBoth = line.contains("\"totemBoth\":true");
                     java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"totemHp\":(-?[0-9.]+)").matcher(line);
                     if (m.find()) totemHp = Double.parseDouble(m.group(1));
+                    if (line.contains("\"players\":")) playersOn = line.contains("\"players\":true");
+                    m = java.util.regex.Pattern.compile("\"playerRadius\":([0-9.]+)").matcher(line);
+                    if (m.find()) playerRadius = Math.max(4, Math.min(256, Double.parseDouble(m.group(1))));
                 }
             } catch (Throwable ignored) {
                 // лаунчер закрыл соединение
@@ -531,7 +543,123 @@ public final class Agent {
         // лут на земле: до 64 ближайших в радиусе 64 блоков; список обновляем ~20 раз в секунду, камеру — каждый кадр
         if (snapCount % 3 == 0) lootJson = loot(level, px, py, pz);
         sb.append(",\"loot\":").append(lootJson);
+
+        // игроки рядом: список и видимость обновляем ~20 раз в секунду, позиции — каждый кадр
+        if (playersOn) {
+            try {
+                Players.write(sb, mc, player, level, px, py, pz, snapCount % 3 == 0);
+            } catch (Throwable ignored) {
+                // список сущностей изменился во время обхода — пропускаем кадр
+            }
+        } else if (!Players.tracked.isEmpty()) {
+            Players.tracked.clear();
+        }
         return sb.append('}').toString();
+    }
+
+    /**
+     * Игроки рядом: ник, интерполированная позиция, рамка хитбокса, видимость (нет ли между нами
+     * непрозрачных блоков), здоровье. Ник берётся из профиля (getScoreboardName), поэтому он есть
+     * и у невидимых, и у крадущихся игроков, — рисует его уже оверлей.
+     */
+    static final class Players {
+        static final List<Object> tracked = new ArrayList<>();
+        private static final Map<Object, Boolean> visible = new IdentityHashMap<>();
+        private static final int MAX = 64;
+
+        /** Доля кадра между тиками: та же интерполяция, что у камеры и моделей в игре. */
+        static float partialTick(Object mc) {
+            Object dt = null;
+            if (methodQuiet(MC, "getDeltaTracker", 0) != null) dt = call(mc, MC, "getDeltaTracker");
+            else if (methodQuiet(MC, "getTimer", 0) != null) dt = call(mc, MC, "getTimer");
+            if (dt != null && methodQuiet(DELTA, "getGameTimeDeltaPartialTick", 1) != null) {
+                double v = num(call(dt, DELTA, "getGameTimeDeltaPartialTick", Boolean.TRUE));
+                if (!Double.isNaN(v)) return (float) v;
+            }
+            if (methodQuiet(MC, "getFrameTime", 0) != null) {
+                double v = num(call(mc, MC, "getFrameTime"));
+                if (!Double.isNaN(v)) return (float) v;
+            }
+            return 1f;
+        }
+
+        private static boolean sees(Object self, Object other) {
+            Object r = null;
+            if (methodQuiet(LIVING, "hasLineOfSight", 1) != null) r = call(self, LIVING, "hasLineOfSight", other);
+            else if (methodQuiet(LIVING, "canSee", 1) != null) r = call(self, LIVING, "canSee", other);
+            // не смогли проверить — считаем видимым (обычный цвет)
+            return r == null || Boolean.TRUE.equals(r);
+        }
+
+        static void rescan(Object self, Object level, double px, double py, double pz) {
+            tracked.clear();
+            visible.clear();
+            Object ents = call(level, CLEVEL, "entitiesForRendering");
+            Class<?> playerCls = cls(PLAYER);
+            if (!(ents instanceof Iterable) || playerCls == null) return;
+            double r2 = playerRadius * playerRadius;
+            List<Object[]> found = new ArrayList<>();
+            for (Object e : (Iterable<?>) ents) {
+                if (e == self || !playerCls.isInstance(e)) continue;
+                double x = num(call(e, ENTITY, "getX")), y = num(call(e, ENTITY, "getY")), z = num(call(e, ENTITY, "getZ"));
+                double d = (x - px) * (x - px) + (y - py) * (y - py) + (z - pz) * (z - pz);
+                if (!(d <= r2)) continue;
+                found.add(new Object[]{e, d});
+            }
+            found.sort((p, q) -> Double.compare((Double) p[1], (Double) q[1]));
+            for (int i = 0; i < found.size() && i < MAX; i++) {
+                Object e = found.get(i)[0];
+                tracked.add(e);
+                visible.put(e, sees(self, e));
+            }
+        }
+
+        static void write(StringBuilder sb, Object mc, Object self, Object level, double px, double py, double pz, boolean rescan) {
+            if (rescan) rescan(self, level, px, py, pz);
+            float pt = partialTick(mc);
+            boolean hasPos = methodQuiet(ENTITY, "getPosition", 1) != null;
+            sb.append(",\"pl\":[");
+            boolean first = true;
+            for (Object e : tracked) {
+                Object name = call(e, ENTITY, "getScoreboardName");
+                if (!(name instanceof String)) continue;
+                double x = num(call(e, ENTITY, "getX")), y = num(call(e, ENTITY, "getY")), z = num(call(e, ENTITY, "getZ"));
+                double ix = x, iy = y, iz = z;
+                if (hasPos) {
+                    Object v = call(e, ENTITY, "getPosition", pt);
+                    if (v != null) {
+                        ix = num(get(v, VEC3, "x"));
+                        iy = num(get(v, VEC3, "y"));
+                        iz = num(get(v, VEC3, "z"));
+                    }
+                }
+                if (Double.isNaN(ix) || Double.isNaN(iy) || Double.isNaN(iz)) continue;
+                if (!first) sb.append(',');
+                first = false;
+                sb.append("{\"n\":").append(str((String) name)).append(",\"p\":[").append(fmt(ix)).append(',').append(fmt(iy)).append(',').append(fmt(iz)).append(']');
+                Object box = call(e, ENTITY, "getBoundingBox");
+                if (box != null) {
+                    // рамка — на позиции текущего тика; сдвигаем её на интерполированную позицию
+                    double dx = ix - x, dy = iy - y, dz = iz - z;
+                    double x0 = num(get(box, AABB, "minX")), y0 = num(get(box, AABB, "minY")), z0 = num(get(box, AABB, "minZ"));
+                    double x1 = num(get(box, AABB, "maxX")), y1 = num(get(box, AABB, "maxY")), z1 = num(get(box, AABB, "maxZ"));
+                    if (!Double.isNaN(x0 + y0 + z0 + x1 + y1 + z1)) {
+                        sb.append(",\"b\":[").append(fmt(x0 + dx)).append(',').append(fmt(y0 + dy)).append(',').append(fmt(z0 + dz)).append(',')
+                                .append(fmt(x1 + dx)).append(',').append(fmt(y1 + dy)).append(',').append(fmt(z1 + dz)).append(']');
+                    }
+                }
+                sb.append(",\"v\":").append(!Boolean.FALSE.equals(visible.get(e)));
+                double hp = num(call(e, LIVING, "getHealth"));
+                if (!Double.isNaN(hp)) sb.append(",\"h\":").append(fmt(hp));
+                double abs = methodQuiet(LIVING, "getAbsorptionAmount", 0) != null ? num(call(e, LIVING, "getAbsorptionAmount")) : Double.NaN;
+                if (abs > 0) sb.append(",\"a\":").append(fmt(abs));
+                if (Boolean.TRUE.equals(call(e, ENTITY, "isCrouching"))) sb.append(",\"c\":true");
+                if (Boolean.TRUE.equals(call(e, ENTITY, "isInvisible"))) sb.append(",\"i\":true");
+                if (Boolean.TRUE.equals(call(e, ENTITY, "isSpectator"))) sb.append(",\"s\":true");
+                sb.append('}');
+            }
+            sb.append(']');
+        }
     }
 
     private static String loot(Object level, double px, double py, double pz) {

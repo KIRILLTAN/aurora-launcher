@@ -483,7 +483,7 @@ export function pullInstance(id: string): Promise<Instance> {
     await downloadAll(items, {
       concurrency: getSettings().concurrency,
       signal: t.signal,
-      onProgress: (d, n) => t.update(0.05 + 0.45 * (n ? d / n : 1), `Файлы: ${d}/${n}`)
+      onProgress: (d, n, _b, src) => t.update(0.05 + 0.45 * (n ? d / n : 1), `Файлы: ${d}/${n}${src}`)
     })
     for (const c of man.configs) {
       const dst = safeJoin(gdir, c.path)
@@ -491,7 +491,8 @@ export function pullInstance(id: string): Promise<Instance> {
       fs.writeFileSync(dst, Buffer.from(c.data, 'base64'))
     }
     t.detail('Установка Minecraft и загрузчика')
-    await ensureInstalled(getInstance(id), t)
+    // Rust-движок (Pomme) скачается при первом запуске
+    if ((getInstance(id).engine || 'java') === 'java') await ensureInstalled(getInstance(id), t)
     inst = saveInstance({ ...getInstance(id), syncedAt: man.updatedAt })
     t.done(missing.length ? `Не удалось перенести: ${missing.join(', ')}` : 'Сборка перенесена 1 в 1')
     return inst

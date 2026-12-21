@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Globe, ShieldCheck, Activity, CheckCircle2, XCircle } from 'lucide-react'
-import type { ProxyConfig, Settings } from '@shared/types'
+import type { DownloadSource, MirrorHealth, ProxyConfig, Settings } from '@shared/types'
 import { api } from '../api'
 import { useStore } from '../store'
 import { Spinner, Switch } from './ui'
@@ -13,6 +13,13 @@ export function NetworkCard() {
   const [px, setPx] = useState<ProxyConfig>({ ...EMPTY, ...(settings?.proxy || {}) })
   const [results, setResults] = useState<{ name: string; ok: boolean; ms: number; error?: string }[] | null>(null)
   const [testing, setTesting] = useState(false)
+  const [src, setSrc] = useState<{ sources: DownloadSource[]; mirrors: Record<'MCIM' | 'BMCLAPI', MirrorHealth> } | null>(null)
+  useEffect(() => {
+    const load = (): void => void api.netSources().then(setSrc).catch(() => undefined)
+    load()
+    const t = setInterval(load, 3000)
+    return () => clearInterval(t)
+  }, [])
   if (!settings) return null
 
   const patch = async (p: Partial<Settings>): Promise<void> => setSettings(await api.updateSettings(p))
@@ -24,6 +31,7 @@ export function NetworkCard() {
     setTesting(true)
     try {
       setResults(await api.netTest())
+      setSrc(await api.netSources())
     } catch (e) {
       toast((e as Error).message, 'error')
     } finally {
@@ -74,6 +82,37 @@ export function NetworkCard() {
         </button>
         <span className="small muted">Проверит Modrinth, Mojang, GitHub и зеркала с текущими настройками</span>
       </div>
+      {src && (
+        <>
+          <div className="divider" />
+          <b className="small">Состояние зеркал</b>
+          <div className="row wrap small" style={{ gap: 14, margin: '6px 0 4px' }}>
+            {(['MCIM', 'BMCLAPI'] as const).map((m) => {
+              const h = src.mirrors[m]
+              return (
+                <span key={m} className="row" style={{ gap: 6 }} title={h.error}>
+                  {h.ok === null ? <span className="muted">●</span> : h.ok ? <CheckCircle2 size={14} color="var(--ok)" /> : <XCircle size={14} color="var(--danger)" />}
+                  {m}: {h.ok === null ? 'ещё не проверялось' : h.ok ? 'работает' : `недоступно${h.error ? ` (${h.error})` : ''} — используется официальный источник`}
+                </span>
+              )
+            })}
+          </div>
+          {src.sources.length > 0 && (
+            <>
+              <b className="small">Источники последних загрузок</b>
+              <div className="list" style={{ marginTop: 6 }}>
+                {src.sources.slice(0, 8).map((s) => (
+                  <div key={s.host + (s.mirror || '')} className="list-row" style={{ padding: '5px 8px' }}>
+                    <span className="grow small ellipsis">{s.host} → {s.via === 'mirror' ? `зеркало ${s.mirror}` : 'напрямую'}</span>
+                    <span className="small muted">✓ {s.ok}{s.fail ? ` · ✗ ${s.fail}` : ''}</span>
+                    {s.fail > 0 && s.lastError && <span className="small" style={{ color: 'var(--danger)', maxWidth: 260 }} title={s.lastError}>{s.lastError}</span>}
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </>
+      )}
       {results && (
         <div className="list" style={{ marginTop: 10 }}>
           {results.map((r) => (

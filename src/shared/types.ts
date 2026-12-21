@@ -6,6 +6,8 @@ export interface Instance {
   mcVersion: string
   loader: LoaderType
   loaderVersion?: string
+  /** игровой движок: java (по умолчанию) или rust (клиент Pomme, только 1.20+) */
+  engine?: GameEngine
   /** id установленной версии (например fabric-loader-0.16.5-1.21.1) */
   versionId?: string
   /** при первом запуске скачать и проверить файлы версии заново */
@@ -27,6 +29,16 @@ export interface Instance {
   source?: { type: 'modrinth' | 'curseforge' | 'file' | 'github'; projectId?: string; versionId?: string; name?: string }
   /** когда сборка последний раз совпадала с облаком */
   syncedAt?: number
+}
+
+/** Rust-движок Pomme на этом компьютере. */
+export interface PommeInfo {
+  /** есть ли сборка Pomme для этой ОС и процессора */
+  supported: boolean
+  installed: boolean
+  version?: string
+  /** версии Minecraft, на которые Pomme умеет заходить */
+  versions: string[]
 }
 
 export type AccountType = 'microsoft' | 'offline' | 'elyby' | 'yggdrasil'
@@ -57,7 +69,18 @@ export interface Settings {
   curseforgeKey: string
   anthropicKey: string
   aiEnabled: boolean
-  accent: 'aurora' | 'emerald' | 'violet' | 'sunset' | 'ice'
+  /** чем разбирать краши: LLM7 (облако, бесплатно), Ollama (на этом ПК) или Claude (свой ключ) */
+  aiProvider: AiProvider
+  /** «больше не спрашивать» перед отправкой лога в облако */
+  aiCloudConsent: boolean
+  /** необязательный токен LLM7 — больше бесплатный лимит */
+  llm7Key: string
+  ollamaUrl: string
+  /** пусто — первая установленная модель */
+  ollamaModel: string
+  accent: AccentId
+  /** свои цвета (accent = 'custom'); пусто — стандартная тема */
+  theme?: CustomTheme
   selectedAccount?: string
   selectedInstance?: string
   autoUpdate: boolean
@@ -131,6 +154,23 @@ export interface CrashCause {
   detail: string
   mods?: string[]
   fix?: string
+}
+
+export type AiProvider = 'llm7' | 'ollama' | 'claude'
+
+export interface AiStatus {
+  provider: AiProvider
+  label: string
+  enabled: boolean
+  /** лог уходит в интернет */
+  cloud: boolean
+  /** согласие «больше не спрашивать» уже дано */
+  consent: boolean
+  ready: boolean
+  problem?: string
+  /** Ollama: установленные модели и выбранная */
+  models?: string[]
+  model?: string
 }
 
 export interface CrashAnalysis {
@@ -319,6 +359,28 @@ export interface OverlayConfig {
   totemHp: number
   /** при TNT рядом — тотем и в правую руку */
   totemBoth: boolean
+  /** игроки рядом: список в панели и метки над игроками */
+  players: boolean
+  /** радиус поиска игроков, блоков */
+  playerRadius: number
+  /** ники, которые не показываются нигде (без учёта регистра) */
+  playerExclude: string[]
+  /** рамки хитбоксов других игроков */
+  hitboxes: boolean
+  /** цвет рамки, когда игрок виден */
+  hitboxColor: string
+  /** цвет рамки, когда игрок за непрозрачными блоками (ярче и заметнее) */
+  hitboxHiddenColor: string
+  /** непрозрачность 0.1–1 */
+  hitboxOpacity: number
+  /** яркость 0.5–2 */
+  hitboxBrightness: number
+  /** ники над игроками всегда (присед, невидимость, за стенами) */
+  nametags: boolean
+  nametagScale: number
+  nametagStyle: 'dark' | 'clear' | 'accent'
+  nametagHealth: boolean
+  nametagDistance: boolean
 }
 
 export interface ProxyConfig {
@@ -330,4 +392,56 @@ export interface ProxyConfig {
   pass?: string
   /** передавать прокси игре (вход, скины, Realms) */
   game: boolean
+}
+
+/** Откуда лаунчер качал файлы: напрямую или через зеркало (Настройки → Сеть). */
+export interface DownloadSource {
+  host: string
+  via: 'direct' | 'mirror'
+  mirror?: 'MCIM' | 'BMCLAPI'
+  ok: number
+  fail: number
+  lastError?: string
+  at: number
+}
+export interface MirrorHealth {
+  ok: boolean | null
+  checkedAt: number
+  error?: string
+}
+
+export type GameEngine = 'java' | 'rust'
+export type ProjectType = 'mod' | 'resourcepack' | 'shader'
+
+/** Можно ли поставить проект из каталога в сборку. */
+export interface InstallCompat {
+  instanceId: string
+  /** ok — подходит, warn — может работать, no — несовместимо */
+  level: 'ok' | 'warn' | 'no'
+  reason?: string
+  version?: string
+  installed: boolean
+  /** стоит ровно та версия, что будет установлена */
+  installedSame: boolean
+}
+
+export interface InstallResult {
+  installed: string[]
+  skipped: string[]
+  replaced: string[]
+  warnings: string[]
+}
+
+export type AccentId = 'aurora' | 'emerald' | 'violet' | 'sunset' | 'ice' | 'ocean' | 'rose' | 'forest' | 'gold' | 'crimson' | 'mono' | 'custom'
+
+/** Свои цвета интерфейса (#rrggbb). */
+export interface CustomTheme {
+  a1: string
+  a2: string
+  a3: string
+  bg: string
+  panel: string
+  border: string
+  button: string
+  highlight: string
 }

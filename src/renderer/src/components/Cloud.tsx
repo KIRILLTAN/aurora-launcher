@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Cloud, Github, FolderSync, LogOut, UploadCloud, DownloadCloud, Copy, ExternalLink, KeyRound, Trash2, RefreshCw } from 'lucide-react'
+import { Cloud, FolderSync, LogOut, UploadCloud, DownloadCloud, Copy, ExternalLink, KeyRound, Trash2, RefreshCw } from 'lucide-react'
 import type { SyncRemoteInstance, SyncStatus } from '@shared/types'
 import { api } from '../api'
 import { useStore } from '../store'
-import { Modal, Spinner, Switch, InstanceIcon, loaderLabel, timeAgo } from './ui'
+import { Modal, Spinner, Switch, InstanceIcon, loaderLabel, timeAgo, GithubIcon } from './ui'
 
 /** Кнопка «Скачать из облака» с состоянием загрузки. */
 export function PullButton({ item, small }: { item: SyncRemoteInstance; small?: boolean }) {
@@ -84,7 +84,7 @@ export function CloudCard() {
           <div className="row wrap">
             {sync?.githubLoginAvailable && (
               <button className="btn primary" disabled={busy} onClick={() => run(async () => setDevice(await api.syncGithubStart()))}>
-                <Github size={16} /> Войти через GitHub
+                <GithubIcon size={16} /> Войти через GitHub
               </button>
             )}
             <button className={`btn ${sync?.githubLoginAvailable ? '' : 'primary'}`} onClick={() => setTokenOpen(true)}>

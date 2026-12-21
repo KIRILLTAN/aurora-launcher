@@ -1,5 +1,6 @@
-import { useState } from 'react'
-import { AlertOctagon, Sparkles, Copy, Puzzle, Play, FolderOpen, Settings, Wrench } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import type { AiStatus } from '@shared/types'
+import { AlertOctagon, Sparkles, Copy, Puzzle, Play, FolderOpen, Settings, Wrench, ShieldCheck, Eye } from 'lucide-react'
 import { api } from '../api'
 import { useStore } from '../store'
 import { Modal, Markdown, Spinner } from '../components/ui'
@@ -10,15 +11,36 @@ export default function CrashDialog() {
   const [aiErr, setAiErr] = useState<string>()
   const [loading, setLoading] = useState(false)
   const [showLog, setShowLog] = useState(false)
+  const [status, setStatus] = useState<AiStatus>()
+  const [consentOpen, setConsentOpen] = useState(false)
+  const [preview, setPreview] = useState<string>()
+  const { setSettings } = useStore()
+  useEffect(() => {
+    setAi(undefined)
+    setAiErr(undefined)
+    setConsentOpen(false)
+    setPreview(undefined)
+    if (crash) api.aiStatus().then(setStatus).catch(() => setStatus(undefined))
+  }, [crash])
   if (!crash) return null
   const inst = instances.find((i) => i.id === crash.instanceId)
   const close = (): void => setCrash(undefined)
 
-  const ask = async (): Promise<void> => {
+  const ask = async (consent = false, remember = false): Promise<void> => {
+    // в интернет лог уходит только после согласия
+    if (status?.cloud && !status.consent && !consent) {
+      setConsentOpen(true)
+      return
+    }
+    setConsentOpen(false)
     setLoading(true)
     setAiErr(undefined)
     try {
-      setAi(await api.askAi(crash.instanceId, crash, crash.java || 'неизвестно'))
+      if (remember) {
+        setSettings(await api.updateSettings({ aiCloudConsent: true }))
+        setStatus((st) => (st ? { ...st, consent: true } : st))
+      }
+      setAi(await api.askAi(crash.instanceId, crash, crash.java || 'неизвестно', consent || remember))
     } catch (e) {
       setAiErr((e as Error).message)
     } finally {
@@ -81,20 +103,48 @@ export default function CrashDialog() {
           <div className="row" style={{ marginBottom: ai || aiErr ? 10 : 0 }}>
             <Sparkles size={20} color="var(--a2)" />
             <div className="grow">
-              <b>ИИ-разбор краша</b>
-              <div className="small muted">Claude прочитает лог, краш-репорт и список модов и объяснит, что конфликтует</div>
+              <b>ИИ-разбор краша{status ? ` · ${status.label}` : ''}</b>
+              <div className="small muted">
+                {!status
+                  ? 'Проверяю, какой ИИ доступен…'
+                  : status.ready
+                    ? status.cloud
+                      ? `Нейросеть ${status.label} прочитает лог, краш-репорт и список модов и объяснит, что конфликтует`
+                      : `Локальная модель ${status.model} на этом компьютере — в интернет ничего не уходит`
+                    : status.problem}
+              </div>
             </div>
-            {crash.aiAvailable ? (
-              <button className="btn primary" disabled={loading} onClick={ask}>
+            {crash.aiAvailable && status?.ready ? (
+              <button className="btn primary" disabled={loading || consentOpen} onClick={() => ask()}>
                 {loading ? <Spinner /> : <Sparkles size={15} />} {ai ? 'Спросить ещё раз' : 'Спросить ИИ'}
               </button>
             ) : (
               <button className="btn" onClick={() => { close(); go('settings') }}>
-                <Settings size={15} /> Добавить ключ Claude
+                <Settings size={15} /> Настроить ИИ
               </button>
             )}
           </div>
-          {loading && <div className="muted small">Анализирую лог… это займёт до минуты.</div>}
+          {consentOpen && status && (
+            <div className="col" style={{ gap: 8, marginBottom: 10 }}>
+              <div className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
+                <ShieldCheck size={18} color="var(--warn)" style={{ flex: 'none', marginTop: 2 }} />
+                <span className="small">
+                  Для разбора в {status.label} в интернет будут отправлены: последние строки лога, краш-репорт, список модов и версии игры, загрузчика и Java.
+                  Имя пользователя в путях, ник, токены, e-mail и IP-адреса заранее вырезаются. Без вашего согласия ничего не отправляется.
+                </span>
+              </div>
+              <div className="row wrap" style={{ gap: 8 }}>
+                <button className="btn primary sm" onClick={() => ask(true)}>Отправить</button>
+                <button className="btn sm" onClick={() => ask(true, true)}>Отправлять без вопроса</button>
+                <button className="btn ghost sm" onClick={async () => setPreview(preview ? undefined : await api.aiPreview(crash.instanceId, crash, crash.java || 'неизвестно'))}>
+                  <Eye size={14} /> {preview ? 'Скрыть' : 'Что именно уйдёт'}
+                </button>
+                <button className="btn ghost sm" onClick={() => setConsentOpen(false)}>Отмена</button>
+              </div>
+              {preview && <div className="console selectable" style={{ height: 220 }}>{preview}</div>}
+            </div>
+          )}
+          {loading && <div className="muted small">Анализирую лог… {status?.provider === 'ollama' ? 'локальная модель может думать несколько минут.' : 'это займёт до минуты.'}</div>}
           {aiErr && <div style={{ color: 'var(--danger)' }}>{aiErr}</div>}
           {ai && <Markdown text={ai} />}
         </div>

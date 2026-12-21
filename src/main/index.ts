@@ -2,7 +2,7 @@ import { app, BrowserWindow, ipcMain, shell, dialog, nativeTheme, screen } from 
 import path from 'path'
 import fs from 'fs'
 import os from 'os'
-import type { Instance, Settings, CrashAnalysis, LoaderType, ModUpdate } from '@shared/types'
+import type { Instance, Settings, CrashAnalysis, LoaderType, ModUpdate, ProjectType } from '@shared/types'
 import { getSettings, updateSettings, publicSettings, dirs } from './settings'
 import * as instances from './instances'
 import * as accounts from './auth/accounts'
@@ -12,14 +12,17 @@ import * as skins from './skins'
 import * as modrinth from './catalog/modrinth'
 import * as curseforge from './catalog/curseforge'
 import * as packs from './catalog/modpacks'
+import { installProject, compatibility, type InstallOptions } from './catalog/projects'
 import { listVersions } from './minecraft/versions'
 import { listLoaderVersions } from './minecraft/loaders'
-import { launchInstance, stopInstance, runningIds, getLog, reinstallInstance } from './minecraft/launch'
-import { askAi } from './crash/ai'
+import { launchInstance, stopInstance, runningIds, getLog, reinstallInstance, changeLoaderVersion } from './minecraft/launch'
+import { pommeInfo, isPommeVersion } from './minecraft/pomme'
+import { askAi, aiStatus, buildPrompt } from './crash/ai'
+import { analyzeLastCrash } from './crash/analyzer'
 import { getRemoteInfo, initUpdater, checkForUpdates, installUpdate, getUpdateStatus } from './remote'
 import { withTask, withCancellableTask, emit, cancelTask, setMainWindow } from './events'
 import { applyOverlayConfig, overlayIcon, shutdownOverlay } from './overlay'
-import { applyProxy, testConnection } from './util/net'
+import { applyProxy, testConnection, downloadSources } from './util/net'
 import { runSelfTest, runAutoTest } from './selftest'
 import * as sync from './sync'
 import * as features from './features'
@@ -92,6 +95,7 @@ const handlers: Record<string, Handler> = {
     const p = { ...patch }
     if (p.anthropicKey?.startsWith('••••')) delete p.anthropicKey
     if (p.curseforgeKey?.startsWith('••••')) delete p.curseforgeKey
+    if (p.llm7Key?.startsWith('••••')) delete p.llm7Key
     if (p.proxy?.pass === '••••') p.proxy = { ...p.proxy, pass: getSettings().proxy?.pass }
     delete p.githubRepo
     updateSettings(p)
@@ -108,12 +112,26 @@ const handlers: Record<string, Handler> = {
   'instances:list': () => instances.listInstances(),
   'instances:get': (id: string) => instances.getInstance(id),
   'instances:create': (data: Omit<Instance, 'id' | 'createdAt'>) => {
+    if (data.engine === 'rust') {
+      if (!pommeInfo().supported) throw new Error('Для этой системы нет сборки Pomme')
+      if (!isPommeVersion(data.mcVersion)) throw new Error(`Pomme не поддерживает Minecraft ${data.mcVersion}`)
+      data = { ...data, loader: 'vanilla', loaderVersion: undefined }
+    }
     const inst = instances.createInstance(data)
     updateSettings({ selectedInstance: inst.id })
     return inst
   },
-  'instances:update': (id: string, patch: Partial<Instance>) => instances.updateInstance(id, patch),
-  'instances:delete': (id: string) => instances.deleteInstance(id),
+  'instances:update': (id: string, patch: Partial<Instance>) => {
+    // движок не меняется у готовой сборки: миры Java и Pomme несовместимы (для этого есть «Копия на Rust»)
+    if (patch.engine !== undefined && patch.engine !== (instances.getInstance(id).engine || 'java')) throw new Error('Движок сборки нельзя сменить — создайте копию на другом движке')
+    return instances.updateInstance(id, patch)
+  },
+  'instances:rustCopy': (id: string) => {
+    if (!isPommeVersion(instances.getInstance(id).mcVersion)) throw new Error('Pomme не поддерживает эту версию Minecraft')
+    return instances.rustCopy(id)
+  },
+  'pomme:info': () => pommeInfo(),
+  'instances:delete': (id: string) => instances.deleteInstance(id, (x) => runningIds().includes(x)),
   'instances:duplicate': (id: string) => instances.duplicateInstance(id),
   'instances:openFolder': (id: string, sub?: string) => {
     const dir = path.join(instances.gameDir(id), sub || '')
@@ -121,6 +139,7 @@ const handlers: Record<string, Handler> = {
     return shell.openPath(dir)
   },
   'instances:reinstall': (id: string) => reinstallInstance(id),
+  'instances:changeLoader': (id: string, version: string) => changeLoaderVersion(id, version),
   'instances:export': async (id: string) => {
     const inst = instances.getInstance(id)
     const r = await dialog.showSaveDialog(win!, { defaultPath: `${inst.name}.mrpack`, filters: [{ name: 'Modrinth pack', extensions: ['mrpack'] }] })
@@ -139,7 +158,10 @@ const handlers: Record<string, Handler> = {
   'game:stop': (id: string) => stopInstance(id),
   'game:running': () => runningIds(),
   'game:log': (id: string) => getLog(id),
-  'crash:ai': (instanceId: string, analysis: CrashAnalysis, javaInfo: string) => askAi(instances.getInstance(instanceId), analysis, javaInfo),
+  'crash:ai': (instanceId: string, analysis: CrashAnalysis, javaInfo: string, consent?: boolean) => askAi(instances.getInstance(instanceId), analysis, javaInfo, !!consent),
+  'crash:aiPreview': async (instanceId: string, analysis: CrashAnalysis, javaInfo: string) => buildPrompt(instances.getInstance(instanceId), analysis, javaInfo, getSettings().aiProvider || 'llm7'),
+  'crash:aiStatus': () => aiStatus(),
+  'crash:analyzeLast': (instanceId: string) => analyzeLastCrash(instances.getInstance(instanceId)),
 
   // моды
   'mods:list': (id: string) => mods.listMods(id),
@@ -159,10 +181,9 @@ const handlers: Record<string, Handler> = {
       : curseforge.curseforgeFiles(projectId, mc, loader),
   'catalog:installPack': (source: 'modrinth' | 'curseforge', projectId: string, versionId?: string) =>
     source === 'modrinth' ? packs.installModrinthPack(projectId, versionId) : packs.installCurseforgePack(projectId, versionId),
-  'catalog:installProject': (source: 'modrinth' | 'curseforge', instanceId: string, projectId: string, type: 'mod' | 'resourcepack' | 'shader', versionId?: string) =>
-    source === 'modrinth'
-      ? packs.installModrinthProject(instanceId, projectId, type, versionId)
-      : packs.installCurseforgeProject(instanceId, projectId, type, versionId),
+  'catalog:installProject': (source: 'modrinth' | 'curseforge', instanceId: string, projectId: string, type: ProjectType, opts?: InstallOptions) =>
+    installProject(source, instanceId, projectId, type, opts),
+  'catalog:compat': (source: 'modrinth' | 'curseforge', projectId: string, type: ProjectType) => compatibility(source, projectId, type),
   'catalog:importFile': (file: string) => packs.importPackFile(file),
   'import:inspect': (file: string) => importer.inspectImport(file),
   'import:run': (file: string, opts?: importer.ImportOptions) => importer.importInstance(file, opts),
@@ -223,6 +244,7 @@ const handlers: Record<string, Handler> = {
   'task:cancel': (id: string) => cancelTask(id),
   'overlay:icon': (id: string) => overlayIcon(id),
   'net:test': () => testConnection(),
+  'net:sources': () => downloadSources(),
   'shaders:status': (id: string) => features.shaderStatus(id),
   'shaders:ensure': (id: string) => features.ensureShaderSupport(id),
 
@@ -270,6 +292,7 @@ if (!app.requestSingleInstanceLock()) {
     dirs.root()
     void applyProxy()
     createWindow()
+    win?.webContents.once('did-finish-load', () => instances.cleanupTrash())
     const selftest = process.env['AURORA_SELFTEST']
     if (selftest && win) {
       const w = win

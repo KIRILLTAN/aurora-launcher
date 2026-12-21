@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import { Search, Download, ExternalLink, Heart, ListFilter, ChevronLeft, ChevronRight, KeyRound } from 'lucide-react'
-import type { CatalogItem, CatalogVersion, Instance, LoaderType } from '@shared/types'
+import type { CatalogItem, CatalogVersion, InstallCompat, Instance, LoaderType } from '@shared/types'
 import { api, type CatalogType } from '../api'
 import { useStore } from '../store'
-import { fmtNum, Modal, Spinner, LOADERS } from '../components/ui'
+import { fmtNum, Modal, Spinner, LOADERS, InstanceIcon, LoaderIcon, loaderLabel, Switch } from '../components/ui'
 
 export default function CatalogPage() {
   const [type, setType] = useState<CatalogType>('modpack')
@@ -69,32 +69,26 @@ export function CatalogBrowser({ type, instance, onInstalled }: { type: CatalogT
     }
   }, [source, debounced, type, gameVersion, loader, sort, offset])
 
-  const install = async (item: CatalogItem, versionId?: string): Promise<void> => {
+  const [pickFor, setPickFor] = useState<{ item: CatalogItem; versionId?: string } | null>(null)
+
+  /** Установка в конкретную сборку с понятным итогом. */
+  const installInto = async (target: Instance, item: CatalogItem, opts: { versionId?: string; deps?: boolean; force?: boolean }): Promise<void> => {
+    if (type === 'modpack') return
     setBusy((b) => ({ ...b, [item.id]: true }))
     try {
-      if (type === 'modpack') {
-        const inst = await api.installPack(item.source, item.id, versionId)
-        toast(`Сборка «${inst.name}» установлена`, 'success')
-        await refreshInstances()
-        onInstalled?.(inst)
-        if (!instance) go('instance', inst.id)
-      } else {
-        if (!instance) {
-          toast('Откройте сборку и добавляйте моды из вкладки «Моды»', 'info')
-          return
-        }
-        const files = await api.installProject(item.source, instance.id, item.id, type, versionId)
-        toast(`Установлено: ${files.join(', ')}`, 'success')
-        // шейдерпак без Iris/Oculus не заработает — ставим их сразу
-        if (type === 'shader') {
-          const st = await api.shaderStatus(instance.id)
-          if (!st.installed && st.supported) {
-            const extra = await api.ensureShaders(instance.id)
-            if (extra.length) toast(`Для шейдеров добавлено: ${extra.join(', ')}`, 'success')
-          } else if (!st.supported && st.reason) toast(st.reason, 'error')
-        }
-        onInstalled?.()
+      const r = await api.installProject(item.source, target.id, item.id, type, opts)
+      if (r.installed.length) toast(`«${target.name}»: установлено ${r.installed.join(', ')}${r.replaced.length ? ` (заменено: ${r.replaced.join(', ')})` : ''}`, 'success')
+      else if (r.skipped.length) toast(`«${item.title}» уже установлен в «${target.name}»`, 'info')
+      for (const w of r.warnings) toast(w, 'info')
+      // шейдерпак без Iris/Oculus не заработает — ставим их сразу (для Java-сборок)
+      if (type === 'shader' && r.installed.length && (target.engine || 'java') === 'java') {
+        const st = await api.shaderStatus(target.id)
+        if (!st.installed && st.supported) {
+          const extra = await api.ensureShaders(target.id)
+          if (extra.length) toast(`Для шейдеров добавлено: ${extra.join(', ')}`, 'success')
+        } else if (!st.supported && st.reason) toast(st.reason, 'error')
       }
+      onInstalled?.()
     } catch (e) {
       const msg = (e as Error).message
       if (msg !== 'Отменено') toast(msg, 'error')
@@ -103,6 +97,26 @@ export function CatalogBrowser({ type, instance, onInstalled }: { type: CatalogT
     }
   }
 
+  const install = async (item: CatalogItem, versionId?: string): Promise<void> => {
+    if (type !== 'modpack') {
+      // из общего каталога — спрашиваем, в какую сборку ставить
+      if (!instance) return setPickFor({ item, versionId })
+      return installInto(instance, item, { versionId })
+    }
+    setBusy((b) => ({ ...b, [item.id]: true }))
+    try {
+      const inst = await api.installPack(item.source, item.id, versionId)
+      toast(`Сборка «${inst.name}» установлена`, 'success')
+      await refreshInstances()
+      onInstalled?.(inst)
+      if (!instance) go('instance', inst.id)
+    } catch (e) {
+      const msg = (e as Error).message
+      if (msg !== 'Отменено') toast(msg, 'error')
+    } finally {
+      setBusy((b) => ({ ...b, [item.id]: false }))
+    }
+  }
 
   return (
     <div>
@@ -174,6 +188,20 @@ export function CatalogBrowser({ type, instance, onInstalled }: { type: CatalogT
         </div>
       )}
 
+      {pickFor && type !== 'modpack' && (
+        <PickInstanceModal
+          item={pickFor.item}
+          type={type}
+          versionId={pickFor.versionId}
+          onClose={() => setPickFor(null)}
+          onPick={(target, opts) => {
+            const it = pickFor.item
+            setPickFor(null)
+            void installInto(target, it, { ...opts, versionId: pickFor.versionId })
+          }}
+        />
+      )}
+
       {versionsFor && (
         <VersionsModal
           item={versionsFor}
@@ -188,6 +216,86 @@ export function CatalogBrowser({ type, instance, onInstalled }: { type: CatalogT
         />
       )}
     </div>
+  )
+}
+
+const TYPE_WORD: Record<Exclude<CatalogType, 'modpack'>, string> = { mod: 'мод', resourcepack: 'ресурспак', shader: 'шейдер' }
+
+/** «Куда установить?» — только подходящие сборки; несовместимые свёрнуты и ставятся лишь после предупреждения. */
+function PickInstanceModal(props: {
+  item: CatalogItem
+  type: Exclude<CatalogType, 'modpack'>
+  versionId?: string
+  onClose: () => void
+  onPick: (inst: Instance, opts: { deps: boolean; force?: boolean }) => void
+}) {
+  const { instances } = useStore()
+  const [compat, setCompat] = useState<InstallCompat[] | null>(null)
+  const [err, setErr] = useState('')
+  const [deps, setDeps] = useState(true)
+  const [showBad, setShowBad] = useState(false)
+  const [confirmForce, setConfirmForce] = useState<string>()
+  useEffect(() => {
+    api.compat(props.item.source, props.item.id, props.type).then(setCompat).catch((e) => setErr((e as Error).message))
+  }, [props.item.id])
+  const byId = new Map(instances.map((i) => [i.id, i]))
+  const rows = (compat || []).filter((c) => byId.has(c.instanceId))
+  const good = rows.filter((c) => c.level !== 'no')
+  const bad = rows.filter((c) => c.level === 'no')
+  const row = (c: InstallCompat, forceable: boolean) => {
+    const inst = byId.get(c.instanceId)!
+    return (
+      <div key={c.instanceId} className="list-row">
+        <InstanceIcon inst={inst} />
+        <div className="grow" style={{ minWidth: 0 }}>
+          <b className="ellipsis">{inst.name}</b>
+          <div className="small muted row" style={{ gap: 6 }}>
+            {inst.engine === 'rust' ? 'Rust (Pomme)' : <><LoaderIcon loader={inst.loader} size={12} /> {loaderLabel(inst.loader)}</>} · {inst.mcVersion}
+            {c.version && <> · будет {c.version}</>}
+          </div>
+          {c.reason && <div className="small" style={{ color: c.level === 'no' ? 'var(--danger)' : 'var(--warn)' }}>{c.reason}</div>}
+        </div>
+        {c.installedSame ? (
+          <span className="chip">Уже установлен</span>
+        ) : forceable ? (
+          confirmForce === c.instanceId ? (
+            <button className="btn sm danger" onClick={() => props.onPick(inst, { deps, force: true })}>Точно установить</button>
+          ) : (
+            <button className="btn sm" onClick={() => setConfirmForce(c.instanceId)}>Всё равно…</button>
+          )
+        ) : (
+          <button className="btn sm primary" onClick={() => props.onPick(inst, { deps })}>
+            <Download size={14} /> {c.installed ? 'Обновить' : 'Сюда'}
+          </button>
+        )}
+      </div>
+    )
+  }
+  return (
+    <Modal title={`Куда установить ${TYPE_WORD[props.type]} «${props.item.title}»?`} onClose={props.onClose}>
+      {!compat && !err && <div className="row muted"><Spinner /> Проверяю совместимость со сборками…</div>}
+      {err && <div style={{ color: 'var(--danger)' }}>Не удалось проверить совместимость: {err}</div>}
+      {compat && instances.length === 0 && <div className="muted">У вас пока нет сборок — создайте сборку, затем добавьте в неё {TYPE_WORD[props.type]}.</div>}
+      {compat && instances.length > 0 && good.length === 0 && (
+        <div className="muted" style={{ marginBottom: 10 }}>
+          Нет подходящих сборок. {props.type === 'mod' ? 'Создайте сборку с нужной версией Minecraft и загрузчиком.' : 'Создайте сборку с подходящей версией Minecraft.'}
+        </div>
+      )}
+      {props.type === 'mod' && good.length > 0 && (
+        <label className="row small" style={{ marginBottom: 10 }}>
+          <Switch on={deps} onChange={setDeps} /> Автоматически ставить обязательные зависимости
+        </label>
+      )}
+      <div className="list">{good.map((c) => row(c, false))}</div>
+      {bad.length > 0 && (
+        <>
+          <button className="btn ghost sm" style={{ marginTop: 10 }} onClick={() => setShowBad(!showBad)}>
+            {showBad ? 'Скрыть' : 'Показать'} несовместимые ({bad.length})
+          </button>
+          {showBad && <div className="list" style={{ marginTop: 6 }}>{bad.map((c) => row(c, true))}</div>}
+        </>
+      )}
+    </Modal>
   )
 }
 
