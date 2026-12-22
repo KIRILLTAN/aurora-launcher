@@ -85,26 +85,35 @@ public final class Agent {
         }
     }
 
+    /** Уже загруженный класс; если копий несколько — та, что у загрузчика модов, а не у системного. */
+    private static Class<?> loaded(String name) {
+        Class<?> found = null;
+        for (Class<?> k : inst.getAllLoadedClasses()) {
+            if (!k.getName().equals(name)) continue;
+            if (k.getClassLoader() != ClassLoader.getSystemClassLoader()) return k;
+            found = k;
+        }
+        return found;
+    }
+
     static Class<?> cls(String moj) {
         Class<?> c = classCache.get(moj);
         if (c != null) return c;
         String name = CLS.getOrDefault(moj, moj);
-        try {
-            c = Class.forName(name, false, ClassLoader.getSystemClassLoader());
-        } catch (Throwable ignored) {
-            for (Class<?> k : inst.getAllLoadedClasses()) {
-                if (k.getName().equals(name)) {
-                    c = k;
-                    break;
-                }
+        if (moj.equals(MC)) {
+            // только класс, который загрузила сама игра: с 26.x имена не обфусцированы, и рядом с классом Fabric (Knot)
+            // системный загрузчик нашёл бы в classpath вторую, пустую копию — помощник ждал бы её вечно
+            c = loaded(name);
+        } else {
+            Class<?> mc = classCache.get(MC);
+            try {
+                if (mc != null && mc.getClassLoader() != null) c = Class.forName(name, false, mc.getClassLoader());
+            } catch (Throwable ignored) {
             }
-            // класс игры ещё не загружен (например, ClickType до первого клика) — грузим загрузчиком игры
-            if (c == null && !moj.equals(MC)) {
-                Class<?> mc = classCache.get(MC);
-                try {
-                    if (mc != null && mc.getClassLoader() != null) c = Class.forName(name, true, mc.getClassLoader());
-                } catch (Throwable ignored2) {
-                }
+            if (c == null) c = loaded(name);
+            try {
+                if (c == null) c = Class.forName(name, false, ClassLoader.getSystemClassLoader());
+            } catch (Throwable ignored) {
             }
         }
         if (c != null) {

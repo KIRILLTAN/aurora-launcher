@@ -16,6 +16,7 @@ import { overlaySelfTest } from './selftestOverlay'
 import { overlayDiagnostics } from './overlay'
 import { listMods, toggleMod } from './mods'
 import { installModrinthProject, installModrinthPack } from './catalog/modpacks'
+import { installProject } from './catalog/projects'
 
 /**
  * Самопроверка для CI (AURORA_SELFTEST=<папка>): скриншоты страниц,
@@ -44,7 +45,8 @@ export async function runSelfTest(win: BrowserWindow, outDir: string): Promise<v
 
     // оверлей-помощник на разных загрузчиках, мир с лутом, скин оффлайн-аккаунта, зеркала
     try {
-      await overlaySelfTest(acc, outDir, log, process.env['AURORA_SELFTEST_MODE'] === 'windows')
+      // basic — только лаунчер, без долгой проверки помощника на шести сборках
+      if (process.env['AURORA_SELFTEST_MODE'] !== 'basic') await overlaySelfTest(acc, outDir, log, process.env['AURORA_SELFTEST_MODE'] === 'windows')
     } catch (e) {
       log('overlay-fatal', (e as Error).stack || String(e))
     }
@@ -118,7 +120,7 @@ export async function runSelfTest(win: BrowserWindow, outDir: string): Promise<v
     // Краш: мод для другой версии игры — анализатор должен назвать его
     const crashInst = createInstance({ name: 'Тест краш', mcVersion: '1.21.1', loader: 'fabric', jvmArgs: '-Djava.awt.headless=true' })
     const vers = await modrinthVersions('sodium', '1.20.1', 'fabric')
-    await installModrinthProject(crashInst.id, 'sodium', 'mod', vers[0].id)
+    await installProject('modrinth', crashInst.id, 'sodium', 'mod', { versionId: vers[0].id, force: true })
     // чтение модов: первое — по оглавлению jar, повторное — из кеша; переключение без перечитывания
     {
       let t0 = Date.now()
