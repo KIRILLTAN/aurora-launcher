@@ -26,7 +26,7 @@ export default function LibraryPage() {
   }
 
   return (
-    <div className="page" onDragOver={(e) => (e.preventDefault(), setOver(true))} onDragLeave={() => setOver(false)} onDrop={onDrop}>
+    <div className="page" onDragOver={(e) => (e.preventDefault(), setOver(true))} onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setOver(false)} onDrop={onDrop}>
       <div className="page-header">
         <div>
           <h1>Мои сборки</h1>

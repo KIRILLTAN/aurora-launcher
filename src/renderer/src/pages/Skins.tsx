@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { SkinViewer, WalkingAnimation, IdleAnimation } from 'skinview3d'
 import { Pencil, Eraser, PaintBucket, Pipette, Undo2, Redo2, Upload, Download, Save, Grid3x3, Layers, Sun, Moon, RotateCcw, UserRound, CloudUpload, Trash2, FolderOpen, Play, Pause, FlipHorizontal } from 'lucide-react'
 import { api, type SavedSkin } from '../api'
-import { useStore } from '../store'
+import { useStore, activeAccount } from '../store'
 import { Spinner } from '../components/ui'
 
 type Tool = 'pencil' | 'eraser' | 'fill' | 'picker' | 'lighten' | 'darken'
@@ -42,6 +42,30 @@ function faceRect(b: Box, f: Face): [number, number, number, number] {
   }
 }
 
+/** Старый формат 64×32: левые рука и нога — зеркальные копии правых, каждая грань отдельно (как делает сама игра). */
+function fromLegacy(g: CanvasRenderingContext2D): void {
+  const src = g.getImageData(0, 0, 64, 64)
+  const out = g.getImageData(0, 0, 64, 64)
+  const limb = (ox: number, oy: number): Box => ({ ox, oy, w: 4, h: 12, d: 4 })
+  for (const [from, to] of [[limb(0, 16), limb(16, 48)], [limb(40, 16), limb(32, 48)]]) {
+    for (const f of FACES) {
+      const [sx, sy, w, h] = faceRect(from, f)
+      const [dx, dy] = faceRect(to, f === 'right' ? 'left' : f === 'left' ? 'right' : f)
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const s = ((sy + y) * 64 + sx + x) * 4
+          out.data.set(src.data.subarray(s, s + 4), ((dy + y) * 64 + dx + (w - 1 - x)) * 4)
+        }
+      }
+    }
+  }
+  // у многих старых скинов слой шапки залит сплошным цветом: игра такой слой не показывает
+  let solid = true
+  for (let y = 0; y < 16 && solid; y++) for (let x = 32; x < 64; x++) if (src.data[(y * 64 + x) * 4 + 3] < 128) solid = false
+  if (solid) for (let y = 0; y < 16; y++) for (let x = 32; x < 64; x++) out.data[(y * 64 + x) * 4 + 3] = 0
+  g.putImageData(out, 0, 0)
+}
+
 /** Процедурный стартовый скин (свой, без ассетов Mojang). */
 function generateDefault(): ImageData {
   const c = document.createElement('canvas')
@@ -78,14 +102,18 @@ function rgbaToHex(r: number, g: number, b: number): string {
   return '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')
 }
 
+/** Рисунок переживает уход на другую страницу: иначе работа пропадала бы от одного нажатия в меню. */
+let draft: { data: ImageData; undo: ImageData[]; name: string; slim: boolean } | undefined
+
 export default function SkinsPage() {
   const { accounts, settings, toast } = useStore()
-  const account = accounts.find((a) => a.id === settings?.selectedAccount) || accounts[0]
+  const account = activeAccount({ accounts, settings })
   const editRef = useRef<HTMLCanvasElement>(null)
   const viewRef = useRef<HTMLCanvasElement>(null)
   const viewer = useRef<SkinViewer | null>(null)
-  const data = useRef<ImageData>(generateDefault())
-  const undo = useRef<ImageData[]>([])
+  const data = useRef<ImageData>(null as unknown as ImageData)
+  if (!data.current) data.current = draft?.data || generateDefault()
+  const undo = useRef<ImageData[]>(draft?.undo || [])
   const redo = useRef<ImageData[]>([])
   const drawing = useRef(false)
   const [, force] = useState(0)
@@ -94,14 +122,16 @@ export default function SkinsPage() {
   const [layer, setLayer] = useState<Layer>('both')
   const [grid, setGrid] = useState(true)
   const [mirror, setMirror] = useState(false)
-  const [slim, setSlim] = useState(false)
+  const [slim, setSlim] = useState(draft?.slim ?? false)
   const [walk, setWalk] = useState(true)
   /** WebGL недоступен (старый драйвер, видеокарта в чёрном списке Chromium) — 3D-просмотр выключен, редактор работает */
   const [no3d, setNo3d] = useState(false)
-  const [name, setName] = useState('Мой скин')
+  const [name, setName] = useState(draft?.name ?? 'Мой скин')
   const [nick, setNick] = useState('')
   const [saved, setSaved] = useState<SavedSkin[]>([])
   const [busy, setBusy] = useState(false)
+
+  useEffect(() => () => void (draft = { data: data.current, undo: undo.current, name, slim }), [name, slim])
 
   const redraw = useCallback(() => {
     const c = editRef.current
@@ -149,12 +179,13 @@ export default function SkinsPage() {
   }
 
   const updatePreview = useCallback(() => {
-    viewer.current?.loadSkin(toDataUrl(), { model: slim ? 'slim' : 'default' })
+    const r = viewer.current?.loadSkin(toDataUrl(), { model: slim ? 'slim' : 'default' })
+    if (r) r.catch(() => undefined)
   }, [slim])
 
   useEffect(() => {
+    api.savedSkins().then(setSaved).catch((e) => toast(e.message, 'error'))
     if (!viewRef.current) return
-    api.savedSkins().then(setSaved)
     let v: SkinViewer
     try {
       v = new SkinViewer({ canvas: viewRef.current, width: viewRef.current.clientWidth, height: 420 })
@@ -165,7 +196,7 @@ export default function SkinsPage() {
     v.zoom = 0.85
     v.autoRotate = true
     v.autoRotateSpeed = 0.6
-    v.animation = new WalkingAnimation()
+    v.animation = walk ? new WalkingAnimation() : new IdleAnimation()
     viewer.current = v
     updatePreview()
     const onResize = (): void => v.setSize(viewRef.current!.clientWidth, 420)
@@ -181,6 +212,7 @@ export default function SkinsPage() {
     return () => {
       window.removeEventListener('resize', onResize)
       watch.disconnect()
+      viewer.current = null
       v.dispose()
     }
   }, [])
@@ -239,7 +271,7 @@ export default function SkinsPage() {
       const [r, g, b] = hexToRgba(color)
       d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = 255
     } else if (tool === 'eraser') {
-      d[i + 3] = 0
+      d.fill(0, i, i + 4)
     } else if (tool === 'lighten' || tool === 'darken') {
       if (d[i + 3] === 0) return
       const k = tool === 'lighten' ? 1.12 : 0.88
@@ -285,7 +317,8 @@ export default function SkinsPage() {
       if (seen.has(k) || !allowed(x, y)) continue
       seen.add(k)
       const i = k * 4
-      if (d[i] !== target[0] || d[i + 1] !== target[1] || d[i + 2] !== target[2] || d[i + 3] !== target[3]) continue
+      const empty = !target[3] && !d[i + 3]
+      if (!empty && (d[i] !== target[0] || d[i + 1] !== target[1] || d[i + 2] !== target[2] || d[i + 3] !== target[3])) continue
       d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = 255
       stack.push([x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1])
     }
@@ -306,8 +339,11 @@ export default function SkinsPage() {
     redraw()
   }
   const plotEraser = (x: number, y: number): void => {
-    if (!allowed(x, y)) return
-    data.current.data[(y * 64 + x) * 4 + 3] = 0
+    const m = mirror ? mirrorPoint(x, y) : null
+    for (const [px, py] of m ? [[x, y], m] : [[x, y]]) {
+      const i = (py * 64 + px) * 4
+      if (allowed(px, py)) data.current.data.fill(0, i, i + 4)
+    }
   }
   const onMove = (e: React.PointerEvent): void => {
     if (!drawing.current || tool === 'fill' || tool === 'picker') return
@@ -322,6 +358,7 @@ export default function SkinsPage() {
     }
   }
   const onUp = (): void => {
+    if (!drawing.current) return
     drawing.current = false
     updatePreview()
   }
@@ -362,22 +399,23 @@ export default function SkinsPage() {
     new Promise((resolve, reject) => {
       const img = new Image()
       img.onload = () => {
+        const legacy = img.height * 2 === img.width
+        if (img.width < 64 || img.width % 64 || (!legacy && img.height !== img.width)) {
+          return reject(new Error(`Это не скин Minecraft: размер ${img.width}×${img.height}, а нужен 64×64 или 64×32`))
+        }
+        if (img.width > 64) toast(`Скин ${img.width}×${img.height} уменьшен до 64×64: редактор работает только с обычным размером`)
         const c = document.createElement('canvas')
         c.width = c.height = 64
         const g = c.getContext('2d')!
         g.imageSmoothingEnabled = false
-        if (img.height === img.width / 2) {
+        if (legacy) {
           g.drawImage(img, 0, 0, 64, 32)
-          // старый формат: копируем правую руку/ногу на левую
-          g.save()
-          g.scale(-1, 1)
-          g.drawImage(c, 0, 16, 16, 16, -32, 48, 16, 16)
-          g.drawImage(c, 40, 16, 16, 16, -48, 48, 16, 16)
-          g.restore()
+          fromLegacy(g)
         } else g.drawImage(img, 0, 0, 64, 64)
         pushUndo()
         data.current = g.getImageData(0, 0, 64, 64)
-        if (isSlim !== undefined) setSlim(isSlim)
+        if (legacy) setSlim(false)
+        else if (isSlim !== undefined) setSlim(isSlim)
         else {
           // эвристика: у тонкой модели пиксель (54,20) прозрачный
           const a = data.current.data[(20 * 64 + 54) * 4 + 3]
@@ -398,9 +436,8 @@ export default function SkinsPage() {
     input.onchange = () => {
       const f = input.files?.[0]
       if (!f) return
-      setName(f.name.replace(/\.png$/i, ''))
       const r = new FileReader()
-      r.onload = () => loadImage(r.result as string).catch((e) => toast(e.message, 'error'))
+      r.onload = () => loadImage(r.result as string).then(() => setName(f.name.replace(/\.png$/i, ''))).catch((e) => toast(e.message, 'error'))
       r.readAsDataURL(f)
     }
     input.click()
@@ -438,9 +475,13 @@ export default function SkinsPage() {
   }
 
   const save = async (): Promise<void> => {
-    await api.saveSkin(name, toDataUrl(), slim)
-    setSaved(await api.savedSkins())
-    toast('Скин сохранён в библиотеку', 'success')
+    try {
+      await api.saveSkin(name, toDataUrl(), slim)
+      setSaved(await api.savedSkins())
+      toast('Скин сохранён в библиотеку', 'success')
+    } catch (e) {
+      toast((e as Error).message, 'error')
+    }
   }
 
   const apply3 = async (): Promise<void> => {
@@ -532,6 +573,7 @@ export default function SkinsPage() {
               onPointerDown={onDown}
               onPointerMove={onMove}
               onPointerUp={onUp}
+              onPointerCancel={onUp}
               onContextMenu={(e) => e.preventDefault()}
             />
           </div>
@@ -587,7 +629,7 @@ export default function SkinsPage() {
             {saved.length === 0 && <div className="small muted">Сохранённые скины появятся здесь.</div>}
             <div className="saved-skins">
               {saved.map((s) => (
-                <div key={s.file} className="saved-skin" onClick={() => { setName(s.name); loadImage(s.data, s.slim) }}>
+                <div key={s.file} className="saved-skin" onClick={() => loadImage(s.data, s.slim).then(() => setName(s.name)).catch((e) => toast(e.message, 'error'))}>
                   <SavedThumb src={s.data} />
                   <div className="ellipsis">{s.name}</div>
                   <button
@@ -595,7 +637,7 @@ export default function SkinsPage() {
                     style={{ position: 'absolute', top: 2, right: 2, width: 22, height: 22 }}
                     onClick={async (e) => {
                       e.stopPropagation()
-                      await api.deleteSkin(s.file)
+                      await api.deleteSkin(s.file).catch((err) => toast(err.message, 'error'))
                       setSaved(await api.savedSkins())
                     }}
                   >

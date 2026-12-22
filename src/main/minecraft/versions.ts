@@ -56,15 +56,19 @@ interface Manifest {
 }
 
 let manifest: Manifest | null = null
+let manifestAt = 0
+/** Список версий перечитываем раз в полчаса: лаунчер могут не закрывать сутками, а новые версии выходят. */
+const MANIFEST_TTL = 30 * 60_000
 
 export async function getManifest(force = false): Promise<Manifest> {
-  if (manifest && !force) return manifest
+  if (manifest && !force && Date.now() - manifestAt < MANIFEST_TTL) return manifest
   const cacheFile = path.join(dirs.cache(), 'version_manifest_v2.json')
   try {
     manifest = await fetchJson<Manifest>(MANIFEST_URL)
+    manifestAt = Date.now()
     writeJson(cacheFile, manifest)
   } catch (e) {
-    const cached = readJson<Manifest | null>(cacheFile, null)
+    const cached = manifest || readJson<Manifest | null>(cacheFile, null)
     if (!cached) throw e
     manifest = cached
   }
@@ -84,11 +88,17 @@ export function versionJsonPath(id: string): string {
 export async function loadVersionJson(id: string): Promise<VersionJson> {
   const file = versionJsonPath(id)
   if (exists(file)) {
-    return JSON.parse(fs.readFileSync(file, 'utf8')) as VersionJson
+    try {
+      const v = JSON.parse(fs.readFileSync(file, 'utf8')) as VersionJson
+      if (v?.id) return v
+    } catch {
+      /* файл повреждён — скачаем заново */
+    }
   }
-  const m = await getManifest()
-  const entry = m.versions.find((v) => v.id === id)
-  if (!entry) throw new Error(`Версия ${id} не найдена`)
+  const find = (m: Manifest): Manifest['versions'][number] | undefined => m.versions.find((v) => v.id === id)
+  // версия могла выйти после того, как список попал в кеш
+  const entry = find(await getManifest()) || find(await getManifest(true))
+  if (!entry) throw new Error(exists(file) ? `Файл версии ${id} повреждён — нажмите «Переустановить» в настройках сборки` : `Версия ${id} не найдена`)
   const json = await fetchJson<VersionJson>(entry.url)
   writeJson(file, json)
   return json
@@ -142,6 +152,14 @@ export function osArch(): string {
   return process.arch === 'ia32' ? 'x86' : process.arch
 }
 
+function osVersionMatches(re: string): boolean {
+  try {
+    return new RegExp(re).test(process.getSystemVersion())
+  } catch {
+    return false
+  }
+}
+
 export function rulesAllow(rules: Rule[] | undefined, features: Record<string, boolean> = {}): boolean {
   if (!rules || rules.length === 0) return true
   let allowed = false
@@ -150,6 +168,8 @@ export function rulesAllow(rules: Rule[] | undefined, features: Record<string, b
     if (r.os) {
       if (r.os.name && r.os.name !== osName()) match = false
       if (r.os.arch && r.os.arch !== osArch()) match = false
+      // правило для одной старой версии системы (macOS 10.5, Windows 10) — не для всех
+      if (r.os.version && !osVersionMatches(r.os.version)) match = false
     }
     if (r.features) {
       for (const [k, v] of Object.entries(r.features)) if (!!features[k] !== v) match = false

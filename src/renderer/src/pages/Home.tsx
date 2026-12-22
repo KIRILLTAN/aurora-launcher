@@ -19,7 +19,10 @@ export default function HomePage() {
 
   const select = async (id: string): Promise<void> => setSettings(await api.updateSettings({ selectedInstance: id }))
 
+  const [installing, setInstalling] = useState<string[]>([])
   const installFeatured = async (p: FeaturedPack): Promise<void> => {
+    if (installing.includes(p.ref)) return
+    setInstalling((x) => [...x, p.ref])
     const [kind, ...rest] = p.ref.split(':')
     const ref = rest.join(':')
     try {
@@ -30,6 +33,8 @@ export default function HomePage() {
       await select(inst.id)
     } catch (e) {
       toast((e as Error).message, 'error')
+    } finally {
+      setInstalling((x) => x.filter((r) => r !== p.ref))
     }
   }
 
@@ -161,7 +166,7 @@ export default function HomePage() {
                 </div>
                 <div className="small muted">{p.description}</div>
               </div>
-              <button className="btn sm primary">Установить</button>
+              <button className="btn sm primary" disabled={installing.includes(p.ref)}>{installing.includes(p.ref) && <Spinner />} Установить</button>
             </div>
           ))}
         </div>

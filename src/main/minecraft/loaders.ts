@@ -100,6 +100,7 @@ export async function installLoader(
         ? `${NEO_MAVEN}/net/neoforged/forge/${ver}/forge-${ver}-installer.jar`
         : `${NEO_MAVEN}/net/neoforged/neoforge/${ver}/neoforge-${ver}-installer.jar`
   const installer = path.join(dirs.cache(), 'installers', path.basename(installerUrl))
+  if (exists(installer) && !(await readZipText(installer, 'install_profile.json').catch(() => null))) fs.rmSync(installer, { force: true }) // повреждён
   if (!exists(installer)) await downloadFile({ url: installerUrl, path: installer }, undefined, 3, task?.signal)
   return installForgeLike(installer, mc, javaPath, task)
 }
@@ -224,6 +225,7 @@ async function readMainClass(jar: string): Promise<string | null> {
 }
 
 function runJava(java: string, args: string[], signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new CancelledError())
   return new Promise((resolve, reject) => {
     const proc = spawn(java, args, { cwd: dirs.root(), windowsHide: true })
     signal?.addEventListener("abort", () => proc.kill(), { once: true })

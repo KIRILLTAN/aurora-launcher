@@ -5,7 +5,7 @@ import { applyCustomTheme, sanitizeTheme } from '../theme'
 import { NetworkCard } from '../components/Network'
 import { api } from '../api'
 import { useStore } from '../store'
-import { Switch, GithubIcon, Spinner } from '../components/ui'
+import { Switch, GithubIcon, Spinner, NumberInput } from '../components/ui'
 
 const ACCENTS: { id: Settings['accent']; label: string; grad: string }[] = [
   { id: 'aurora', label: 'Аврора', grad: 'linear-gradient(135deg,#3dffb0,#38c6ff,#a477ff)' },
@@ -36,14 +36,22 @@ const THEME_FIELDS: [keyof CustomTheme, string][] = [
 function CustomThemeEditor({ theme, onSave }: { theme?: CustomTheme; onSave: (t: CustomTheme) => void }) {
   const [t, setT] = useState<CustomTheme>(sanitizeTheme(theme))
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const unsaved = useRef<CustomTheme | undefined>(undefined)
+  const flush = (): void => {
+    clearTimeout(timer.current)
+    if (unsaved.current) onSave(unsaved.current)
+    unsaved.current = undefined
+  }
   const change = (k: keyof CustomTheme, v: string): void => {
     const next = { ...t, [k]: v }
     setT(next)
     applyCustomTheme(document.documentElement, sanitizeTheme(next))
     clearTimeout(timer.current)
-    timer.current = setTimeout(() => onSave(sanitizeTheme(next)), 450)
+    unsaved.current = sanitizeTheme(next)
+    timer.current = setTimeout(flush, 450)
   }
-  useEffect(() => () => clearTimeout(timer.current), [])
+  // ушли со страницы раньше паузы — последний цвет не теряем
+  useEffect(() => flush, [])
   const fixedBg = sanitizeTheme(t).bg !== t.bg.toLowerCase() || sanitizeTheme(t).panel !== t.panel.toLowerCase()
   return (
     <div className="col" style={{ gap: 10, marginTop: 12 }}>
@@ -99,6 +107,20 @@ function Slider({ value, min, max, step, format, onCommit }: { value: number; mi
   )
 }
 
+/** Цвет: пока его выбирают, событие приходит на каждое движение — сохраняем после паузы. */
+function ColorInput({ value, onCommit }: { value: string; onCommit: (v: string) => void }) {
+  const [v, setV] = useState(value)
+  const commit = useRef(onCommit)
+  commit.current = onCommit
+  useEffect(() => setV(value), [value])
+  useEffect(() => {
+    if (v === value) return
+    const t = setTimeout(() => commit.current(v), 300)
+    return () => clearTimeout(t)
+  }, [v, value])
+  return <input type="color" value={v} onChange={(e) => setV(e.target.value)} />
+}
+
 /** Игроки рядом, хитбоксы и ники — три независимые функции и общий список исключений. */
 function PlayersHelper({ overlay, save }: { overlay: OverlayConfig; save: (p: Partial<OverlayConfig>) => void }) {
   const [nick, setNick] = useState('')
@@ -133,11 +155,11 @@ function PlayersHelper({ overlay, save }: { overlay: OverlayConfig; save: (p: Pa
           <div className="theme-colors" style={{ gridTemplateColumns: '1fr 1fr' }}>
             <label>
               Цвет рамки
-              <input type="color" value={overlay.hitboxColor} onChange={(e) => save({ hitboxColor: e.target.value })} />
+              <ColorInput value={overlay.hitboxColor} onCommit={(hitboxColor) => save({ hitboxColor })} />
             </label>
             <label>
               Цвет, если игрок за блоками
-              <input type="color" value={overlay.hitboxHiddenColor} onChange={(e) => save({ hitboxHiddenColor: e.target.value })} />
+              <ColorInput value={overlay.hitboxHiddenColor} onCommit={(hitboxHiddenColor) => save({ hitboxHiddenColor })} />
             </label>
           </div>
           <div className="row" style={line}>
@@ -218,6 +240,8 @@ function AiSettings({ settings, patch }: { settings: Settings & { hasAnthropicKe
     setChecking(true)
     try {
       setStatus(await api.aiStatus())
+    } catch (e) {
+      toast((e as Error).message, 'error')
     } finally {
       setChecking(false)
     }
@@ -304,10 +328,9 @@ function AiSettings({ settings, patch }: { settings: Settings & { hasAnthropicKe
 }
 
 export default function SettingsPage() {
-  const { settings, setSettings, toast, update } = useStore()
+  const { settings, setSettings, toast, update, refreshInstances } = useStore()
   const [info, setInfo] = useState<{ version: string; dataDir: string; totalMem: number }>()
   const [cfKey, setCfKey] = useState('')
-  const [aiKey, setAiKey] = useState('')
   useEffect(() => {
     api.appInfo().then(setInfo)
   }, [])
@@ -430,7 +453,7 @@ export default function SettingsPage() {
               <b>Потоков загрузки</b>
               <span>Больше — быстрее на хорошем интернете</span>
             </div>
-            <input className="input" type="number" min={1} max={64} style={{ width: 90 }} value={settings.concurrency} onChange={(e) => patch({ concurrency: Math.max(1, Math.min(64, parseInt(e.target.value) || 8)) })} />
+            <NumberInput min={1} max={64} width={90} value={settings.concurrency} onCommit={(concurrency) => void patch({ concurrency })} />
           </div>
         </div>
 
@@ -463,20 +486,20 @@ export default function SettingsPage() {
           </div>
           <div className="field" style={{ opacity: settings.memoryAuto ? 0.55 : 1 }}>
             <label>Максимум памяти: {settings.memoryMax} МБ ({(settings.memoryMax / 1024).toFixed(1)} ГБ)</label>
-            <input type="range" min={1024} max={maxMem} step={512} value={settings.memoryMax} onChange={(e) => setSettings({ ...settings, memoryMax: parseInt(e.target.value) })} onPointerUp={() => patch({ memoryMax: settings.memoryMax })} onKeyUp={() => patch({ memoryMax: settings.memoryMax })} />
+            <input type="range" min={1024} max={maxMem} step={512} value={settings.memoryMax} onChange={(e) => setSettings({ ...settings, memoryMax: parseInt(e.target.value) })} onPointerUp={() => patch({ memoryMax: settings.memoryMax })} onKeyUp={() => patch({ memoryMax: settings.memoryMax })} onBlur={() => patch({ memoryMax: settings.memoryMax })} />
             <span className="hint">В системе {Math.round((info?.totalMem || 0) / 1024)} ГБ ОЗУ</span>
           </div>
           <div className="row" style={{ marginTop: 12 }}>
             <div className="field grow">
               <label>Минимум памяти, МБ</label>
-              <input className="input" type="number" value={settings.memoryMin} onChange={(e) => patch({ memoryMin: parseInt(e.target.value) || 512 })} />
+              <NumberInput min={256} max={maxMem} value={settings.memoryMin} onCommit={(memoryMin) => void patch({ memoryMin })} />
             </div>
             <div className="field grow">
               <label>Окно игры</label>
               <div className="row">
-                <input className="input" type="number" value={settings.width} onChange={(e) => patch({ width: parseInt(e.target.value) || 854 })} />
+                <NumberInput min={320} max={16384} value={settings.width} onCommit={(width) => void patch({ width })} />
                 ×
-                <input className="input" type="number" value={settings.height} onChange={(e) => patch({ height: parseInt(e.target.value) || 480 })} />
+                <NumberInput min={240} max={16384} value={settings.height} onCommit={(height) => void patch({ height })} />
               </div>
             </div>
           </div>
@@ -489,7 +512,7 @@ export default function SettingsPage() {
             <div className="row">
               <input className="input mono" readOnly value={settings.dataDir} />
               <button className="btn icon" title="Открыть" onClick={() => api.openPath(settings.dataDir)}><FolderOpen size={16} /></button>
-              <button className="btn" onClick={async () => { const d = await api.openDir(); if (d) { await patch({ dataDir: d }); toast('Папка изменена. Существующие сборки остались в старой папке.') } }}>Изменить</button>
+              <button className="btn" onClick={async () => { const d = await api.openDir(); if (d) { await patch({ dataDir: d }); await refreshInstances(); toast('Папка изменена. Существующие сборки остались в старой папке.') } }}>Изменить</button>
             </div>
           </div>
         </div>
@@ -498,7 +521,7 @@ export default function SettingsPage() {
           <AiSettings settings={settings} patch={patch} />
           <div className="divider" />
           <h3 className="row"><KeyRound size={17} /> CurseForge</h3>
-          <div className="small muted" style={{ marginBottom: 10 }}>{settings.hasCurseforgeKey ? 'Ключ сохранён: ' + settings.curseforgeKey : 'Нужен для поиска и установки с CurseForge.'}</div>
+          <div className="small muted" style={{ marginBottom: 10 }}>{settings.hasCurseforgeKey ? 'Ключ сохранён: ' + settings.curseforgeKey : 'Необязателен: без ключа поиск и установка идут через зеркало MCIM. Со своим ключом лаунчер обращается к CurseForge напрямую.'}</div>
           <div className="row">
             <input className="input mono" type="password" placeholder="$2a$10$…" value={cfKey} onChange={(e) => setCfKey(e.target.value)} />
             <button className="btn primary" disabled={!cfKey} onClick={async () => { await patch({ curseforgeKey: cfKey.trim() }); setCfKey(''); toast('Ключ CurseForge сохранён', 'success') }}>Сохранить</button>

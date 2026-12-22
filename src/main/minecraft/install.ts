@@ -109,7 +109,13 @@ export async function installVersion(id: string, task?: TaskHandle, gameDir?: st
     const idxFile = path.join(dirs.assets(), 'indexes', `${v.assetIndex.id}.json`)
     const idxItem = { url: v.assetIndex.url, path: idxFile, sha1: v.assetIndex.sha1, size: v.assetIndex.size }
     if (!isPresent(idxItem)) await downloadFile(idxItem, undefined, 3, task?.signal)
-    assetIndex = JSON.parse(fs.readFileSync(idxFile, 'utf8')) as AssetIndex
+    try {
+      assetIndex = JSON.parse(fs.readFileSync(idxFile, 'utf8')) as AssetIndex
+    } catch {
+      // размер совпал, а содержимое испорчено — качаем заново
+      await downloadFile(idxItem, undefined, 3, task?.signal)
+      assetIndex = JSON.parse(fs.readFileSync(idxFile, 'utf8')) as AssetIndex
+    }
     for (const obj of Object.values(assetIndex.objects)) {
       const sub = obj.hash.slice(0, 2)
       items.push({
@@ -136,9 +142,9 @@ export async function installVersion(id: string, task?: TaskHandle, gameDir?: st
 
   // Для версии-наследника нужен свой jar с её id (требование Forge/NeoForge)
   const finalJar = clientJarPath(id)
-  if (id !== v.rootId && exists(rootJar) && !exists(finalJar)) {
+  if (id !== v.rootId && exists(rootJar) && (verify || !exists(finalJar) || fs.statSync(finalJar).size !== fs.statSync(rootJar).size)) {
     ensureDir(path.dirname(finalJar))
-    fs.copyFileSync(rootJar, finalJar)
+    await fs.promises.copyFile(rootJar, finalJar)
   }
 
   if (assetIndex && (assetIndex.virtual || assetIndex.map_to_resources)) {
@@ -171,7 +177,8 @@ export function extractNatives(id: string, libs: LibrarySet): void {
         const base = path.basename(e.entryName)
         if (!/\.(dll|so|dylib|jnilib)$/i.test(base) && e.entryName.includes('/')) continue
         const dst = path.join(dir, base)
-        if (exists(dst)) continue
+        // прежняя распаковка могла оборваться — сверяем размер
+        if (exists(dst) && fs.statSync(dst).size === e.header.size) continue
         fs.writeFileSync(dst, e.getData())
       }
     } catch {
@@ -185,10 +192,18 @@ export async function ensureAuthlibInjector(): Promise<string> {
   const dir = ensureDir(path.join(dirs.root(), 'authlib'))
   const file = path.join(dir, 'authlib-injector.jar')
   if (exists(file)) return file
-  const meta = await fetchJson<{ download_url: string; version: string }>(
+  const meta = await fetchJson<{ download_url: string; version: string; checksums?: { sha256?: string } }>(
     'https://authlib-injector.yushi.moe/artifact/latest.json'
-  )
-  await downloadFile({ url: meta.download_url, path: file })
+  ).catch(async (e) => {
+    // сайт проекта недоступен — тот же файл лежит в его релизах на GitHub
+    const r = await fetchJson<{ tag_name: string; assets: { name: string; browser_download_url: string; digest?: string }[] }>(
+      'https://api.github.com/repos/yushijinhun/authlib-injector/releases/latest'
+    ).catch(() => null)
+    const a = r?.assets.find((x) => /^authlib-injector-[\d.]+\.jar$/.test(x.name))
+    if (!a) throw e
+    return { download_url: a.browser_download_url, version: r!.tag_name, checksums: { sha256: /^sha256:([0-9a-f]{64})$/.exec(a.digest || '')?.[1] } }
+  })
+  await downloadFile({ url: meta.download_url, path: file, sha256: meta.checksums?.sha256 })
   return file
 }
 

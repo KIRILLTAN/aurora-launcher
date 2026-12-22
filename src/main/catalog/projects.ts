@@ -52,7 +52,11 @@ function readIndex(instanceId: string): SourceIndex {
   return idx
 }
 
-function writeIndex(instanceId: string, idx: SourceIndex): void {
+/** Дописывает записи в индекс: читаем его заново — параллельная установка могла добавить свои. */
+function addToIndex(instanceId: string, type: ProjectType, added: Record<string, SourceEntry>): void {
+  if (!Object.keys(added).length) return
+  const idx = readIndex(instanceId)
+  idx[type] = { ...idx[type], ...added }
   writeJson(indexPath(instanceId), idx)
 }
 
@@ -191,7 +195,8 @@ function cfCompat(inst: Instance, type: ProjectType, mod: CfModInfo): { level: I
     if (engineOf(inst) === 'rust') return { level: 'no', reason: 'Rust-движок (Pomme) не поддерживает моды Java — только ресурспаки и шейдеры' }
     if (inst.loader === 'vanilla') return { level: 'no', reason: 'В ванильной сборке моды не работают' }
     const ids = acceptedLoaders(inst).map((l) => CF_LOADER[l])
-    if (forMc.some((x) => x.modLoader !== undefined && ids.includes(x.modLoader))) return { level: 'ok' }
+    // у старых модов (1.12.2 и раньше) загрузчик не отмечен — тогда был только Forge
+    if (forMc.some((x) => ids.includes(x.modLoader || CF_LOADER.forge))) return { level: 'ok' }
     return { level: 'no', reason: forMc.length ? `Нет версии под ${inst.loader}` : `Нет версии под Minecraft ${inst.mcVersion}` }
   }
   if (type === 'shader' && engineOf(inst) === 'java' && inst.loader === 'vanilla') return { level: 'no', reason: 'Для шейдеров нужна сборка с загрузчиком' }
@@ -236,19 +241,20 @@ export interface InstallOptions {
   force?: boolean
   /** для пресетов: загрузчик, под который подбирать версии (например fabric в Quilt) */
   loaderOverride?: string
+  /** если проект уже стоит (любой версии) — не обновлять */
+  onlyMissing?: boolean
 }
 
+/** Убирает прежнюю версию мода (в том числе выключенную) после установки новой. */
 async function removeOld(dir: string, file: string, keep: string): Promise<void> {
-  if (file === keep) return
-  for (const f of [file, file + '.disabled']) await fs.promises.rm(path.join(dir, f), { force: true })
+  for (const f of [file, file + '.disabled'].filter((x) => x !== keep)) await fs.promises.rm(path.join(dir, f), { force: true })
 }
 
 async function installModrinth(inst: Instance, projectId: string, type: ProjectType, opts: InstallOptions, t: TaskHandle): Promise<InstallResult> {
   const res: InstallResult = { installed: [], skipped: [], replaced: [], warnings: [] }
   const dir = projectDir(inst.id, type)
   const have = await installedModrinth(inst.id, type)
-  const idx = readIndex(inst.id)
-  const map = (idx[type] ||= {})
+  const map: Record<string, SourceEntry> = {}
   const seen = new Set<string>()
 
   const one = async (pid: string, vid: string | undefined, isDep: boolean): Promise<void> => {
@@ -288,7 +294,7 @@ async function installModrinth(inst: Instance, projectId: string, type: ProjectT
       return
     }
     // зависимость уже стоит (любой версии) — не трогаем
-    if (prev && isDep) {
+    if (prev && (isDep || opts.onlyMissing)) {
       res.skipped.push(prev.file)
       return
     }
@@ -318,7 +324,7 @@ async function installModrinth(inst: Instance, projectId: string, type: ProjectT
   try {
     await one(projectId, opts.versionId, false)
   } finally {
-    writeIndex(inst.id, idx)
+    addToIndex(inst.id, type, map)
   }
   return res
 }
@@ -330,8 +336,8 @@ interface CfFileWithDeps extends CfFile {
 async function installCurseforge(inst: Instance, projectId: string, type: ProjectType, opts: InstallOptions, t: TaskHandle): Promise<InstallResult> {
   const res: InstallResult = { installed: [], skipped: [], replaced: [], warnings: [] }
   const dir = projectDir(inst.id, type)
-  const idx = readIndex(inst.id)
-  const map = (idx[type] ||= {})
+  const have = readIndex(inst.id)[type] || {}
+  const map: Record<string, SourceEntry> = {}
   const seen = new Set<string>()
 
   const one = async (modId: string, fileId: string | undefined, isDep: boolean): Promise<void> => {
@@ -339,8 +345,8 @@ async function installCurseforge(inst: Instance, projectId: string, type: Projec
     seen.add(modId)
     t.throwIfCancelled()
     const key = `curseforge:${modId}`
-    if (isDep && map[key]) {
-      res.skipped.push(map[key].file)
+    if (isDep && have[key]) {
+      res.skipped.push(have[key].file)
       return
     }
     if (!fileId) {
@@ -358,16 +364,24 @@ async function installCurseforge(inst: Instance, projectId: string, type: Projec
     let f: CfFileWithDeps
     if (fileId) f = (await cfGet<{ data: CfFileWithDeps }>(`/mods/${modId}/files/${fileId}`)).data
     else {
-      const p = new URLSearchParams({ gameVersion: inst.mcVersion, pageSize: '1' })
-      const loaderId = type === 'mod' ? CF_LOADER[inst.loader] : undefined
-      if (loaderId) p.set('modLoaderType', String(loaderId))
-      let list = (await cfGet<{ data: CfFileWithDeps[] }>(`/mods/${modId}/files?${p}`)).data
+      const find = async (loaderId?: number): Promise<CfFileWithDeps[]> => {
+        const p = new URLSearchParams({ gameVersion: inst.mcVersion, pageSize: '1' })
+        if (loaderId) p.set('modLoaderType', String(loaderId))
+        return (await cfGet<{ data: CfFileWithDeps[] }>(`/mods/${modId}/files?${p}`)).data
+      }
+      let list: CfFileWithDeps[] = []
+      if (type === 'mod') {
+        // сначала «родной» загрузчик, потом совместимые (Fabric для Quilt, Forge для NeoForge 1.20.1)
+        for (const l of acceptedLoaders(inst)) if (!list[0]) list = await find(CF_LOADER[l])
+        // файлы без отметки загрузчика (старый Forge) сервер по фильтру не отдаёт
+        if (!list[0] && acceptedLoaders(inst).includes('forge')) list = (await find()).filter((x) => !x.gameVersions.some((g) => /^(fabric|quilt|neoforge)$/i.test(g)))
+      } else list = await find()
       // ресурспаки и шейдеры без пометки версии — берём последний файл
       if (!list[0] && type !== 'mod') list = (await cfGet<{ data: CfFileWithDeps[] }>(`/mods/${modId}/files?pageSize=1`)).data
       if (!list[0]) throw new Error(`Нет файла под Minecraft ${inst.mcVersion}`)
       f = list[0]
     }
-    const prev = map[key]
+    const prev = have[key]
     if (prev && prev.versionId === String(f.id)) {
       res.skipped.push(prev.file)
       return
@@ -393,7 +407,7 @@ async function installCurseforge(inst: Instance, projectId: string, type: Projec
   try {
     await one(projectId, opts.versionId, false)
   } finally {
-    writeIndex(inst.id, idx)
+    addToIndex(inst.id, type, map)
   }
   return res
 }

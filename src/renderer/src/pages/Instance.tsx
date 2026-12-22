@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Play, Square, FolderOpen, Copy, Trash2, RefreshCw, Package, Settings2, Terminal, Puzzle, Plus, Search, FileUp, Download, Image, Sun, UploadCloud, Zap, ArrowUpCircle, Globe2, Camera, Archive, Keyboard, Wrench, ExternalLink } from "lucide-react"
 import type { Instance, JavaInstall, LoaderVersion, ModInfo, ModUpdate, WorldInfo, ScreenshotInfo, PommeInfo } from '@shared/types'
 import { api } from '../api'
-import { useStore, useLogs } from '../store'
+import { useStore, useLogs, type LogLine } from '../store'
 import { InstanceIcon, loaderLabel, fmtPlaytime, Switch, Spinner, Modal, LoaderIcon } from '../components/ui'
 import { CatalogBrowser } from './Catalog'
 import { PullButton } from "../components/Cloud"
@@ -12,7 +12,7 @@ type Tab = "mods" | "resourcepacks" | "shaders" | "worlds" | "screenshots" | "se
 export default function InstancePage() {
   const { openInstanceId, instances, running, play, go, toast, sync, cloud, settings, refreshCloud } = useStore()
   const inst = instances.find((i) => i.id === openInstanceId)
-  const [tab, setTab] = useState<Tab>('mods')
+  const [tab, setTab] = useState<Tab>(inst && inst.loader === 'vanilla' ? 'settings' : 'mods')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [helperOk, setHelperOk] = useState(false)
   useEffect(() => {
@@ -59,7 +59,7 @@ export default function InstancePage() {
           )}
           <button className="btn icon" title="Открыть папку" onClick={() => api.openInstanceFolder(inst.id)}><FolderOpen size={17} /></button>
           <button className="btn icon" title="Экспорт в .mrpack" onClick={() => api.exportInstance(inst.id).then((ok) => ok && toast('Сборка экспортирована', 'success')).catch((e) => toast(e.message, 'error'))}><Download size={17} /></button>
-          <button className="btn icon" title="Дублировать" onClick={() => api.duplicateInstance(inst.id).then(() => toast('Копия создана', 'success'))}><Copy size={17} /></button>
+          <button className="btn icon" title="Дублировать" onClick={() => api.duplicateInstance(inst.id).then((c) => toast(`Создана копия «${c.name}»`, 'success')).catch((e) => toast(e.message, 'error'))}><Copy size={17} /></button>
           <button className="btn icon" title={inst.engine === 'rust' ? 'Проверить обновление Pomme' : 'Переустановить версию'} onClick={() => api.reinstall(inst.id).then(() => toast(inst.engine === 'rust' ? 'Pomme обновлён' : 'Версия переустановлена', 'success')).catch((e) => toast(e.message, 'error'))}><RefreshCw size={17} /></button>
           <button className="btn icon danger" title="Удалить" onClick={() => setConfirmDelete(true)}><Trash2 size={17} /></button>
           {isRun ? (
@@ -81,7 +81,6 @@ export default function InstancePage() {
       </div>
 
       {tab === 'mods' && inst.loader !== 'vanilla' && <ModsTab inst={inst} />}
-      {tab === 'mods' && inst.loader === 'vanilla' && <SettingsTab inst={inst} />}
       {tab === 'resourcepacks' && <ContentTab inst={inst} type="resourcepack" folder="resourcepacks" />}
       {tab === 'shaders' && <ContentTab inst={inst} type="shader" folder="shaderpacks" />}
       {tab === "worlds" && <WorldsTab inst={inst} />}
@@ -131,6 +130,7 @@ function ModsTab({ inst }: { inst: Instance }) {
   const [adding, setAdding] = useState(false)
   const [boosting, setBoosting] = useState(false)
   const [checking, setChecking] = useState(false)
+  const [updating, setUpdating] = useState(false)
   const [updates, setUpdates] = useState<ModUpdate[] | null>(null)
   const load = (): void => void api.mods(inst.id).then(setMods).catch((e) => toast(e.message, 'error'))
   useEffect(load, [inst.id])
@@ -171,7 +171,9 @@ function ModsTab({ inst }: { inst: Instance }) {
         <button className="btn" onClick={() => api.openInstanceFolder(inst.id, 'mods')}><FolderOpen size={15} /> Папка</button>
         <button className="btn" onClick={async () => {
           const files = await api.openFile([{ name: 'Моды', extensions: ['jar'] }], true)
-          if (files.length) { await api.addModFiles(inst.id, files); load() }
+          if (!files.length) return
+          await api.addModFiles(inst.id, files).catch((e) => toast(e.message, 'error'))
+          load()
         }}><FileUp size={15} /> Из файла</button>
         <button className="btn primary" onClick={() => setAdding(true)}><Plus size={15} /> Добавить моды</button>
       </div>
@@ -207,16 +209,20 @@ function ModsTab({ inst }: { inst: Instance }) {
           <div className="row" style={{ marginBottom: 8 }}>
             <ArrowUpCircle size={18} color="var(--a2)" />
             <b className="grow">Доступны обновления: {updates.length}</b>
-            <button className="btn sm primary" onClick={async () => {
+            <button className="btn sm primary" disabled={updating} onClick={async () => {
+              setUpdating(true)
               try {
                 await api.applyModUpdates(inst.id, updates)
                 toast(`Обновлено модов: ${updates.length}`, 'success')
                 setUpdates(null)
-                load()
               } catch (e) {
                 toast((e as Error).message, 'error')
+              } finally {
+                setUpdating(false)
+                // часть модов могла обновиться до ошибки или отмены
+                load()
               }
-            }}>Обновить все</button>
+            }}>{updating && <Spinner />} Обновить все</button>
           </div>
           {updates.map((u) => (
             <div key={u.file} className="small muted">{u.file} → <span style={{ color: 'var(--text)' }}>{u.version}</span></div>
@@ -287,9 +293,11 @@ function SettingsTab({ inst }: { inst: Instance }) {
   const set = <K extends keyof Instance>(k: K, v: Instance[K]): void => setForm((f) => ({ ...f, [k]: v }))
   const save = async (): Promise<void> => {
     try {
-      // версия игры и загрузчика меняются только через карточку «Загрузчик»
-      const { mcVersion: _mc, loader: _l, loaderVersion: _lv, versionId: _v, ...rest } = form
-      await api.updateInstance(inst.id, rest)
+      // только поля этой формы: версия, загрузчик и наигранное время могли измениться, пока вкладка была открыта
+      const { icon, memoryMax, width, height, fullscreen, javaPath, jvmArgs, gameArgs } = form
+      const name = form.name.trim() || inst.name
+      await api.updateInstance(inst.id, { name, icon, memoryMax, width, height, fullscreen, javaPath, jvmArgs, gameArgs })
+      set('name', name)
       toast('Настройки сохранены', 'success')
     } catch (e) {
       toast((e as Error).message, 'error')
@@ -423,9 +431,13 @@ function LoaderCard({ inst }: { inst: Instance }) {
   const [onlyStable, setOnlyStable] = useState(false)
   const [busy, setBusy] = useState(false)
   useEffect(() => {
+    let alive = true
     setVersions(null)
     setErr('')
-    api.loaderVersions(inst.loader, inst.mcVersion).then(setVersions).catch((e) => setErr((e as Error).message))
+    api.loaderVersions(inst.loader, inst.mcVersion).then((v) => alive && setVersions(v)).catch((e) => alive && setErr((e as Error).message))
+    return () => {
+      alive = false
+    }
   }, [inst.id, inst.loader, inst.mcVersion])
   useEffect(() => setPick(inst.loaderVersion || ''), [inst.loaderVersion])
   const list = (versions || []).filter((v) => !onlyStable || v.stable || v.version === inst.loaderVersion)
@@ -454,6 +466,7 @@ function LoaderCard({ inst }: { inst: Instance }) {
           {!versions && !err && <div className="row muted"><Spinner /> Загрузка списка с официального сайта…</div>}
           {versions && (
             <select className="select" value={pick} onChange={(e) => setPick(e.target.value)} disabled={busy}>
+              {!list.some((v) => v.version === pick) && <option value={pick}>{pick || 'не выбрана'}{pick && pick === inst.loaderVersion ? ' — установлена' : ''}</option>}
               {list.map((v) => (
                 <option key={v.version} value={v.version}>
                   {v.version}{v.stable ? '' : ' (бета)'}{v.version === inst.loaderVersion ? ' — установлена' : ''}
@@ -502,14 +515,16 @@ function ConsoleTab({ inst }: { inst: Instance }) {
     }
   }
   useEffect(() => {
-    if (!live?.length) api.gameLog(inst.id).then(setHistory)
+    if (!live?.length) api.gameLog(inst.id).then(setHistory).catch(() => undefined)
   }, [inst.id])
-  const lines = live?.length ? live : history.map((line) => ({ instanceId: inst.id, line, level: /ERROR|Exception|^\s+at /.test(line) ? ('error' as const) : undefined }))
+  const lines: LogLine[] = live?.length ? live : history.map((line) => ({ instanceId: inst.id, line, level: /ERROR|Exception|^\s+at /.test(line) ? ('error' as const) : undefined }))
   const shown = filter ? lines.filter((l) => l.line.toLowerCase().includes(filter.toLowerCase())) : lines
+  // следим за концом лога, пока пользователь сам не прокрутил вверх
+  const stick = useRef(true)
   useEffect(() => {
     const el = ref.current
-    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 120) el.scrollTop = el.scrollHeight
-  }, [shown.length])
+    if (el && stick.current) el.scrollTop = el.scrollHeight
+  }, [live, history, filter])
   return (
     <div className="card pad">
       <div className="row" style={{ marginBottom: 12 }}>
@@ -518,14 +533,14 @@ function ConsoleTab({ inst }: { inst: Instance }) {
           <input className="input" placeholder="Фильтр строк" value={filter} onChange={(e) => setFilter(e.target.value)} />
         </div>
         <span className="grow" />
-        <button className="btn" onClick={() => navigator.clipboard.writeText(lines.map((l) => l.line).join('\n'))}><Copy size={15} /> Копировать</button>
+        <button className="btn" onClick={() => navigator.clipboard.writeText(lines.map((l) => l.line).join('\n')).then(() => toast('Лог скопирован'))}><Copy size={15} /> Копировать</button>
         <button className="btn" onClick={() => api.openInstanceFolder(inst.id, 'logs')}><FolderOpen size={15} /> Логи</button>
         <button className="btn" disabled={analyzing} onClick={analyzeLast}>{analyzing ? <Spinner /> : <Wrench size={15} />} Разобрать последний краш</button>
       </div>
-      <div className="console" ref={ref}>
+      <div className="console" ref={ref} onScroll={(e) => (stick.current = e.currentTarget.scrollHeight - e.currentTarget.scrollTop - e.currentTarget.clientHeight < 60)}>
         {shown.length === 0 && <span className="muted">Лог появится после запуска игры.</span>}
         {shown.slice(-1500).map((l, i) => (
-          <div key={i} className={l.level || 'info'}>{l.line}</div>
+          <div key={l.n ?? i} className={l.level || 'info'}>{l.line}</div>
         ))}
       </div>
     </div>
@@ -535,6 +550,19 @@ function ConsoleTab({ inst }: { inst: Instance }) {
 function WorldsTab({ inst }: { inst: Instance }) {
   const { toast, play } = useStore()
   const [worlds, setWorlds] = useState<WorldInfo[] | null>(null)
+  const [saving, setSaving] = useState<string>()
+  const backup = async (folder: string): Promise<void> => {
+    setSaving(folder)
+    try {
+      const p = await api.backupWorld(inst.id, folder)
+      toast('Бэкап сохранён', 'success')
+      await api.showItem(p)
+    } catch (e) {
+      toast((e as Error).message, 'error')
+    } finally {
+      setSaving(undefined)
+    }
+  }
   useEffect(() => {
     api.worlds(inst.id).then(setWorlds).catch((e) => toast(e.message, 'error'))
   }, [inst.id])
@@ -565,8 +593,8 @@ function WorldsTab({ inst }: { inst: Instance }) {
                 {new Date(w.lastPlayed).toLocaleString('ru-RU')} · {(w.size / 1048576).toFixed(1)} МБ
               </div>
             </div>
-            <button className="btn sm" onClick={() => api.backupWorld(inst.id, w.folder).then((p) => { toast('Бэкап сохранён', 'success'); api.showItem(p) }).catch((e) => toast(e.message, 'error'))}>
-              <Archive size={14} /> Бэкап
+            <button className="btn sm" disabled={!!saving} onClick={() => backup(w.folder)}>
+              {saving === w.folder ? <Spinner /> : <Archive size={14} />} Бэкап
             </button>
           </div>
         ))}
@@ -579,6 +607,17 @@ function ScreenshotsTab({ inst }: { inst: Instance }) {
   const { toast } = useStore()
   const [shots, setShots] = useState<ScreenshotInfo[] | null>(null)
   const [open, setOpen] = useState<ScreenshotInfo | null>(null)
+  const [full, setFull] = useState<string>()
+  // миниатюра маленькая — в окне показываем сам снимок
+  useEffect(() => {
+    setFull(undefined)
+    if (!open) return
+    let alive = true
+    api.screenshot(inst.id, open.file).then((d) => alive && setFull(d)).catch((e) => alive && toast(e.message, 'error'))
+    return () => {
+      alive = false
+    }
+  }, [open])
   useEffect(() => {
     api.screenshots(inst.id).then(setShots).catch((e) => toast(e.message, 'error'))
   }, [inst.id])
@@ -598,7 +637,7 @@ function ScreenshotsTab({ inst }: { inst: Instance }) {
       </div>
       {open && (
         <Modal title={open.file} size="wide" onClose={() => setOpen(null)} footer={<button className="btn" onClick={() => api.showItem(open.path)}><FolderOpen size={15} /> Показать в папке</button>}>
-          <img src={open.thumb} style={{ width: '100%', borderRadius: 12, imageRendering: 'auto' }} />
+          <img src={full || open.thumb} style={{ width: '100%', borderRadius: 12, imageRendering: 'auto' }} />
         </Modal>
       )}
     </div>

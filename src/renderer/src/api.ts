@@ -88,7 +88,7 @@ export const api = {
   ) => call<{ items: CatalogItem[]; total: number }>('catalog:search', source, opts),
   catalogVersions: (source: 'modrinth' | 'curseforge', projectId: string, mc?: string, loader?: string) =>
     call<CatalogVersion[]>('catalog:versions', source, projectId, mc, loader),
-  installPack: (source: 'modrinth' | 'curseforge', projectId: string, versionId?: string) => call<Instance>('catalog:installPack', source, projectId, versionId),
+  installPack: (source: 'modrinth' | 'curseforge', projectId: string, versionId?: string, mc?: string) => call<Instance>('catalog:installPack', source, projectId, versionId, mc),
   installProject: (
     source: 'modrinth' | 'curseforge',
     instanceId: string,
@@ -135,6 +135,7 @@ export const api = {
 
   syncStatus: () => call<SyncStatus>('sync:status'),
   syncGithubStart: () => call<{ userCode: string; uri: string }>('sync:githubStart'),
+  syncGithubCancel: () => call('sync:githubCancel'),
   syncGithubToken: (token: string) => call<SyncStatus>('sync:githubToken', token),
   syncFolder: () => call<SyncStatus>('sync:folder'),
   syncDisconnect: () => call<SyncStatus>('sync:disconnect'),
@@ -151,6 +152,7 @@ export const api = {
   worlds: (id: string) => call<WorldInfo[]>('features:worlds', id),
   backupWorld: (id: string, folder: string) => call<string>('features:backupWorld', id, folder),
   screenshots: (id: string) => call<ScreenshotInfo[]>('features:screenshots', id),
+  screenshot: (id: string, file: string) => call<string>('features:screenshot', id, file),
   showItem: (p: string) => call('shell:showItem', p),
 
   remote: () => call<RemoteInfo>('remote:info'),

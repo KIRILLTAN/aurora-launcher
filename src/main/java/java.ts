@@ -8,7 +8,7 @@ import type { JavaInstall, JavaRelease } from '@shared/types'
 import { app } from 'electron'
 import { dirs } from '../settings'
 import { fetchJson, downloadFile } from '../util/net'
-import { readJson, writeJson, exists, ensureDir, safeJoin } from '../util/store'
+import { readJson, writeJson, exists, ensureDir, safeJoin, renameRetry } from '../util/store'
 import type { TaskHandle } from '../events'
 import { compareMc } from '../minecraft/versions'
 
@@ -136,9 +136,13 @@ export async function detectJavas(): Promise<JavaInstall[]> {
       for (let c = queue.shift(); c; c = queue.shift()) await probeOne(c)
     })
   )
-  results.sort((a, b) => b.major - a.major || a.path.localeCompare(b.path))
-  save({ ...store, installs: results })
-  return results
+  // пока искали, могли установить или добавить Java — её не теряем
+  const cur = load()
+  const known = new Set(store.installs.map((i) => i.path))
+  const added = cur.installs.filter((i) => !known.has(i.path) && !results.some((r) => path.resolve(r.path) === path.resolve(i.path)) && exists(i.path))
+  const all = [...added, ...results].sort((a, b) => b.major - a.major || a.path.localeCompare(b.path))
+  save({ ...cur, installs: all })
+  return all
 }
 
 export function cachedJavas(): JavaInstall[] {
@@ -256,18 +260,30 @@ export async function installJava(major: number, task?: TaskHandle, imageType: '
   task?.update(0.02, `Скачивание ${asset.release_name}`)
   // зеркало Tsinghua на случай, если GitHub недоступен
   const mirror = `https://mirrors.tuna.tsinghua.edu.cn/Adoptium/${major}/${asset.binary.image_type}/${adoptiumArch()}/${adoptiumOs()}/${pkg.name}`
-  await downloadFile({ url: pkg.link, path: archive, size: pkg.size, mirrors: [mirror] }, (n) => {
+  await downloadFile({ url: pkg.link, path: archive, size: pkg.size, sha256: pkg.checksum, mirrors: [mirror] }, (n) => {
     downloaded += n
     task?.update(0.02 + 0.8 * (downloaded / pkg.size), `Скачивание ${asset.release_name}: ${(downloaded / 1048576).toFixed(0)} / ${(pkg.size / 1048576).toFixed(0)} МБ`)
   }, 3, task?.signal)
-  const dest = ensureDir(path.join(dirs.java(), `${asset.binary.image_type}-${major}-${asset.release_name}`))
-  task?.update(0.85, 'Распаковка')
-  if (pkg.name.endsWith('.zip')) {
-    await extractZip(archive, (n) => safeJoin(dest, n), task?.signal)
-  } else {
-    await tar.x({ file: archive, cwd: dest })
+  const dest = path.join(dirs.java(), `${asset.binary.image_type}-${major}-${asset.release_name}`)
+  // распаковываем рядом: отменённая или оборванная распаковка не должна оставить полурабочую Java
+  const tmp = ensureDir(path.join(dirs.cache(), `java-${major}-${Date.now()}`))
+  try {
+    task?.update(0.85, 'Распаковка')
+    if (pkg.name.endsWith('.zip')) await extractZip(archive, (n) => safeJoin(tmp, n), task?.signal)
+    else await tar.x({ file: archive, cwd: tmp })
+    task?.throwIfCancelled()
+    if (exists(dest)) {
+      try {
+        await fs.promises.rm(dest, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
+      } catch {
+        throw new Error('Эта Java сейчас используется (запущена игра?) — закройте её и повторите')
+      }
+    }
+    renameRetry(tmp, dest)
+  } finally {
+    await fs.promises.rm(tmp, { recursive: true, force: true }).catch(() => undefined)
+    fs.rmSync(archive, { force: true })
   }
-  fs.rmSync(archive, { force: true })
   const bins = findJavaBins(dest, 5)
   if (!bins.length) throw new Error('После распаковки не найден исполняемый файл java')
   if (!isWin) fs.chmodSync(bins[0], 0o755)

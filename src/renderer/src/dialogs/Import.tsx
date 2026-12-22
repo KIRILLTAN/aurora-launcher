@@ -16,7 +16,17 @@ export async function beginImport(file: string): Promise<void> {
       toast(`Импортирована «${inst.name}»`, 'success')
       await refreshInstances()
       go('instance', inst.id)
-    } else useStore.setState({ importing: p })
+    } else {
+      useStore.setState({ importing: p })
+      // несколько файлов сразу: следующий — только после того, как это окно закроют
+      await new Promise<void>((resolve) => {
+        const off = useStore.subscribe((s) => {
+          if (s.importing === p) return
+          off()
+          resolve()
+        })
+      })
+    }
   } catch (e) {
     const msg = (e as Error).message
     if (msg !== 'Отменено') toast(msg, 'error')
@@ -37,11 +47,20 @@ export default function ImportDialog() {
     api.versions().then(setVersions).catch(() => undefined)
   }, [])
   useEffect(() => {
-    if (!mc || loader === 'vanilla') return setLoaderVersions(null)
+    // версия из самой сборки подходит только к её же игре и загрузчику
+    const own = (mc === p?.mcVersion && loader === p.loader && p.loaderVersion) || ''
+    setLoaderVersions(null)
+    setLoaderVersion(own)
+    if (!mc || loader === 'vanilla') return
+    let alive = true
     api.loaderVersions(loader, mc).then((l) => {
+      if (!alive) return
       setLoaderVersions(l)
-      if (!l.some((x) => x.version === loaderVersion)) setLoaderVersion((l.find((x) => x.stable) || l[0])?.version || '')
-    }).catch(() => setLoaderVersions([]))
+      if (!l.some((x) => x.version === own)) setLoaderVersion((l.find((x) => x.stable) || l[0])?.version || own)
+    }).catch(() => alive && setLoaderVersions([]))
+    return () => {
+      alive = false
+    }
   }, [mc, loader])
 
   if (!p) return null

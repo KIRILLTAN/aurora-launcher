@@ -3,17 +3,19 @@ import path from 'path'
 import net from 'net'
 import dns from 'dns'
 import crypto from 'crypto'
-import AdmZip from 'adm-zip'
 import { nativeImage } from 'electron'
 import type { ServerStatus, ModUpdate, WorldInfo, ScreenshotInfo } from '@shared/types'
 import { gameDir, getInstance, instanceDir } from './instances'
 import { fetchJson, downloadFile, sha1File } from './util/net'
 import { exists, ensureDir, safeJoin } from './util/store'
-import { withTask, withCancellableTask } from './events'
+import { withCancellableTask } from './events'
+import { isCancel } from './util/cancel'
+import { writeZip, zipFolder } from './util/zip'
 import { dirs } from './settings'
 import { modsDir } from './mods'
 import { HELPER_FILE } from './helper'
 import { installModrinthProject } from './catalog/modpacks'
+import { acceptedLoaders, installProject } from './catalog/projects'
 
 // ---------------- Пинг серверов (Server List Ping) ----------------
 
@@ -68,11 +70,15 @@ async function resolveAddress(address: string): Promise<{ host: string; port: nu
 
 export async function pingServer(address: string): Promise<ServerStatus> {
   const { host, port } = await resolveAddress(address)
+  if (port < 1 || port > 65535) return { online: false, error: 'Порт в адресе должен быть от 1 до 65535' }
   return new Promise((resolve) => {
     const started = Date.now()
     const sock = net.connect({ host, port, timeout: 6000 })
     let buf = Buffer.alloc(0)
+    // общий срок: сервер, который отвечает по байту в секунду, не держит пинг вечно
+    const timer = setTimeout(() => done({ online: false, error: 'Сервер не отвечает' }), 10_000)
     const done = (s: ServerStatus): void => {
+      clearTimeout(timer)
       sock.destroy()
       resolve(s)
     }
@@ -85,9 +91,10 @@ export async function pingServer(address: string): Promise<ServerStatus> {
     })
     sock.on('data', (d) => {
       buf = Buffer.concat([buf, d])
-      const len = readVarint(buf, 0)
-      if (!len || buf.length < len[1] + len[0]) return
+      if (buf.length > 4 * 1048576) return done({ online: false, error: 'Непонятный ответ сервера' })
       try {
+        const len = readVarint(buf, 0)
+        if (!len || buf.length < len[1] + len[0]) return
         const id = readVarint(buf, len[1])!
         const strLen = readVarint(buf, id[1])!
         const json = JSON.parse(buf.subarray(strLen[1], strLen[1] + strLen[0]).toString('utf8'))
@@ -123,21 +130,20 @@ export function boostFps(instanceId: string): Promise<{ installed: string[]; ski
   const list = FPS_MODS[inst.loader]
   if (!list) throw new Error('Для ванильной сборки сначала выберите загрузчик (Fabric/Forge/NeoForge)')
   return withCancellableTask('Ускорение FPS', async (t) => {
-    const present = fs.readdirSync(modsDir(instanceId)).join(' ').toLowerCase()
-    if (present.includes('optifine')) throw new Error('В сборке есть OptiFine — он несовместим с Sodium/Embeddium. Удалите его и повторите.')
+    if (fs.readdirSync(modsDir(instanceId)).some((f) => /optifine/i.test(f) && !f.endsWith('.disabled'))) throw new Error('В сборке есть OptiFine — он несовместим с Sodium/Embeddium. Удалите его и повторите.')
     const installed: string[] = []
     const skipped: string[] = []
     for (let i = 0; i < list.length; i++) {
       const slug = list[i]
       t.update(i / list.length, slug)
-      if (present.includes(slug.replace('-', ''))) {
-        skipped.push(`${slug} (уже есть)`)
-        continue
-      }
       try {
-        installed.push(...(await installModrinthProject(instanceId, slug, 'mod')))
-      } catch {
-        skipped.push(`${slug} (нет для ${inst.mcVersion})`)
+        // что мод уже стоит, лаунчер узнаёт по проекту и хешу файла, а не по похожему имени
+        const r = await installProject('modrinth', instanceId, slug, 'mod', { onlyMissing: true })
+        installed.push(...r.installed)
+        if (!r.installed.length) skipped.push(`${slug} (уже есть)`)
+      } catch (e) {
+        if (isCancel(e)) throw e
+        skipped.push(`${slug} (${(e as Error).message})`)
       }
     }
     return { installed, skipped }
@@ -156,9 +162,9 @@ interface ShaderPlan {
 
 function shaderPlan(instanceId: string): ShaderPlan {
   const inst = getInstance(instanceId)
-  const present = exists(path.join(gameDir(instanceId), 'mods')) ? fs.readdirSync(path.join(gameDir(instanceId), 'mods')).join(' ').toLowerCase() : ''
-  if (present.includes('optifine')) return { supported: true, installed: 'OptiFine', mods: [] }
-  for (const n of ['iris', 'oculus']) if (present.includes(n)) return { supported: true, installed: n === 'iris' ? 'Iris' : 'Oculus', mods: [] }
+  const files = fs.readdirSync(modsDir(instanceId)).map((f) => f.toLowerCase()).filter((f) => f.endsWith('.jar'))
+  if (files.some((f) => f.includes('optifine'))) return { supported: true, installed: 'OptiFine', mods: [] }
+  for (const n of ['iris', 'oculus']) if (files.some((f) => f.startsWith(n + '-') || f.startsWith(n + '_') || f === n + '.jar')) return { supported: true, installed: n === 'iris' ? 'Iris' : 'Oculus', mods: [] }
   const modern = /^\d{2}\./.test(inst.mcVersion)
   switch (inst.loader) {
     case 'fabric':
@@ -205,7 +211,8 @@ export async function checkModUpdates(instanceId: string): Promise<ModUpdate[]> 
   const hashes = new Map<string, string>()
   for (const f of files) hashes.set(await sha1File(path.join(dir, f)), f)
   if (!hashes.size) return []
-  const loaders = inst.loader === 'quilt' ? ['quilt', 'fabric'] : [inst.loader]
+  const loaders = acceptedLoaders(inst)
+  if (!loaders.length) return []
   const res = await fetchJson<Record<string, MrVersionLite>>('https://api.modrinth.com/v2/version_files/update', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -214,7 +221,7 @@ export async function checkModUpdates(instanceId: string): Promise<ModUpdate[]> 
   const out: ModUpdate[] = []
   for (const [hash, v] of Object.entries(res)) {
     const file = v.files.find((f) => f.primary) || v.files[0]
-    if (!file || file.hashes.sha1 === hash) continue
+    if (!file || v.files.some((f) => f.hashes.sha1 === hash)) continue
     out.push({ file: hashes.get(hash)!, newFile: file.filename, version: v.version_number, url: file.url, sha1: file.hashes.sha1 })
   }
   return out
@@ -265,16 +272,24 @@ export async function listWorlds(instanceId: string): Promise<WorldInfo[]> {
 }
 
 export function backupWorld(instanceId: string, folder: string): Promise<string> {
-  return withTask(`Бэкап мира «${folder}»`, async () => {
+  return withCancellableTask(`Бэкап мира «${folder}»`, async (t) => {
     const src = safeJoin(path.join(gameDir(instanceId), 'saves'), folder)
     const outDir = ensureDir(path.join(instanceDir(instanceId), 'backups'))
     const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-')
     const target = path.join(outDir, `${folder}-${stamp}.zip`)
-    const zip = new AdmZip()
-    zip.addLocalFolder(src, folder)
-    await zip.writeZipPromise(target)
+    // session.lock держит открытым сама игра — в копии он не нужен
+    const files = await zipFolder(src, folder, (n) => n.endsWith('/session.lock'))
+    if (!files.length) throw new Error('Папка мира пуста')
+    await writeZip(target, files, (done, total) => t.update(done / total, `${Math.round(done / 1048576)} из ${Math.round(total / 1048576)} МБ`), t.signal)
     return target
   })
+}
+
+/** Скриншот в полном размере для просмотра. */
+export async function readScreenshot(instanceId: string, file: string): Promise<string> {
+  const p = path.join(gameDir(instanceId), 'screenshots', path.basename(file))
+  if (!/\.(png|jpe?g)$/i.test(p)) throw new Error('Это не скриншот')
+  return `data:image/${/\.png$/i.test(p) ? 'png' : 'jpeg'};base64,` + (await fs.promises.readFile(p)).toString('base64')
 }
 
 /** Миниатюра скриншота: кешируется на диске, чтобы не декодировать PNG 1080p при каждом открытии. */

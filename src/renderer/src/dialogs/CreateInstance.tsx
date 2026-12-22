@@ -41,18 +41,22 @@ export default function CreateInstanceDialog() {
   }, [])
 
   useEffect(() => {
-    if (!mc || loader === 'vanilla' || rust) {
-      setLoaderVersions(null)
-      return
-    }
     setLoaderVersions(null)
+    // иначе, пока грузится список, можно было бы создать сборку с версией от другого загрузчика
+    setLoaderVersion('')
     setLvErr(undefined)
+    if (!mc || loader === 'vanilla' || rust) return
+    let alive = true
     api.loaderVersions(loader, mc)
       .then((l) => {
+        if (!alive) return
         setLoaderVersions(l)
         setLoaderVersion((l.find((x) => x.stable) || l[0])?.version || '')
       })
-      .catch((e) => setLvErr(e.message))
+      .catch((e) => alive && setLvErr(e.message))
+    return () => {
+      alive = false
+    }
   }, [mc, loader, rust])
 
   useEffect(() => {

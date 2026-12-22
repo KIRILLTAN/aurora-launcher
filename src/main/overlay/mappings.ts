@@ -339,6 +339,9 @@ export async function buildOverlayMappings(inst: Instance, v: ResolvedVersion): 
     table = parseTsrg((await readZipText(zip, 'config/joined.tsrg')) || '')
   }
 
+  // пустая таблица — битый архив: негодный файл маппингов не должен остаться в кеше
+  if (!moj.size || (table && !table.classes.size)) return null
+
   for (const need of NEEDS) {
     const c = moj.get(need.cls)
     if (!c) continue

@@ -58,7 +58,7 @@ export function getSettings(): Settings {
     if (!done.includes('memory-auto-off')) {
       cache.memoryAuto = false
       cache.migrations = [...done, 'memory-auto-off']
-      writeJson(file(), cache)
+      writeJson(file(), cache, true)
     }
   }
   return cache
@@ -66,7 +66,7 @@ export function getSettings(): Settings {
 
 export function updateSettings(patch: Partial<Settings>): Settings {
   cache = { ...getSettings(), ...patch }
-  writeJson(file(), cache)
+  writeJson(file(), cache, true)
   return cache
 }
 

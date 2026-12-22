@@ -40,6 +40,7 @@ export function CatalogBrowser({ type, instance, onInstalled }: { type: CatalogT
   const [source, setSource] = useState<'modrinth' | 'curseforge'>('modrinth')
   const [query, setQuery] = useState('')
   const [debounced, setDebounced] = useState('')
+  const [versionText, setVersionText] = useState(instance?.mcVersion || '')
   const [gameVersion, setGameVersion] = useState(instance?.mcVersion || '')
   const [loader, setLoader] = useState<LoaderType | ''>(instance && type === 'mod' ? instance.loader : '')
   const [sort, setSort] = useState('relevance')
@@ -51,9 +52,12 @@ export function CatalogBrowser({ type, instance, onInstalled }: { type: CatalogT
   const [versionsFor, setVersionsFor] = useState<CatalogItem | null>(null)
 
   useEffect(() => {
-    const t = setTimeout(() => setDebounced(query), 350)
+    const t = setTimeout(() => {
+      setDebounced(query)
+      setGameVersion(versionText)
+    }, 350)
     return () => clearTimeout(t)
-  }, [query])
+  }, [query, versionText])
   useEffect(() => setOffset(0), [debounced, source, gameVersion, loader, sort])
   useEffect(() => {
     let alive = true
@@ -105,7 +109,7 @@ export function CatalogBrowser({ type, instance, onInstalled }: { type: CatalogT
     }
     setBusy((b) => ({ ...b, [item.id]: true }))
     try {
-      const inst = await api.installPack(item.source, item.id, versionId)
+      const inst = await api.installPack(item.source, item.id, versionId, gameVersion || undefined)
       toast(`Сборка «${inst.name}» установлена`, 'success')
       await refreshInstances()
       onInstalled?.(inst)
@@ -129,7 +133,7 @@ export function CatalogBrowser({ type, instance, onInstalled }: { type: CatalogT
           <Search size={16} />
           <input className="input" placeholder="Поиск…" value={query} onChange={(e) => setQuery(e.target.value)} autoFocus />
         </div>
-        <input className="input" style={{ width: 120 }} placeholder="Версия MC" value={gameVersion} onChange={(e) => setGameVersion(e.target.value.trim())} />
+        <input className="input" style={{ width: 120 }} placeholder="Версия MC" value={versionText} onChange={(e) => setVersionText(e.target.value.trim())} />
         {type === 'mod' && (
           <select className="select" style={{ width: 140 }} value={loader} onChange={(e) => setLoader(e.target.value as LoaderType | '')}>
             <option value="">Любой загрузчик</option>
@@ -184,7 +188,7 @@ export function CatalogBrowser({ type, instance, onInstalled }: { type: CatalogT
         <div className="row" style={{ justifyContent: 'center', marginTop: 18 }}>
           <button className="btn icon" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 24))}><ChevronLeft size={16} /></button>
           <span className="muted">Страница {offset / 24 + 1} из {Math.ceil(Math.min(res.total, 10000) / 24)}</span>
-          <button className="btn icon" disabled={offset + 24 >= res.total} onClick={() => setOffset(offset + 24)}><ChevronRight size={16} /></button>
+          <button className="btn icon" disabled={offset + 24 >= Math.min(res.total, 10000 - 24)} onClick={() => setOffset(offset + 24)}><ChevronRight size={16} /></button>
         </div>
       )}
 

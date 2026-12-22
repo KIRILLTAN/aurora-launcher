@@ -37,18 +37,27 @@ export function getInstance(id: string): Instance {
 }
 
 export function saveInstance(inst: Instance): Instance {
-  writeJson(path.join(instanceDir(inst.id), META), inst)
+  writeJson(path.join(instanceDir(inst.id), META), inst, true)
   emit('instances:changed')
   return inst
 }
 
+const LATIN: Record<string, string> = {
+  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p',
+  р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'c', ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya'
+}
+
+/** Имя папки новой сборки — латиницей: Java и часть модов не открывают русские пути, если язык системы не русский. */
 function slug(name: string): string {
   const base = name
     .toLowerCase()
-    .replace(/[^a-z0-9а-яё_-]+/gi, '-')
+    .replace(/[а-яё]/g, (c) => LATIN[c] ?? '')
+    .replace(/[^a-z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 40) || 'instance'
-  let id = base
+    .slice(0, 40)
+    .replace(/-+$/, '') || 'instance'
+  // CON, NUL, COM1… — имена устройств Windows: папку с таким именем создать нельзя
+  let id = /^(con|prn|aux|nul|com\d|lpt\d)$/.test(base) ? `${base}-mc` : base
   while (exists(instanceDir(id))) id = `${base}-${uid().slice(-4)}`
   return id
 }
@@ -156,7 +165,7 @@ function moveToTrash(dir: string, id: string): string {
  */
 export async function deleteInstance(id: string, isRunning: (id: string) => boolean): Promise<void> {
   const dir = safeInstancePath(id)
-  if (isRunning(id)) throw new Error('Сборка запущена — сначала закройте игру')
+  if (isRunning(id)) throw new Error('Сборка запущена или занята другой операцией — дождитесь её окончания')
   if (!exists(path.join(dir, META))) throw new Error('Сборка не найдена')
   const name = getInstance(id).name
   const trash = moveToTrash(dir, id)
@@ -199,9 +208,30 @@ export function cleanupTrash(): void {
 
 export async function duplicateInstance(id: string): Promise<Instance> {
   const src = getInstance(id)
-  const copy = createInstance({ ...src, name: src.name + ' (копия)', lastPlayed: undefined, playTime: 0 })
-  await copyDir(gameDir(id), gameDir(copy.id))
-  return copy
+  return copyInto(`Копирование «${src.name}»`, { ...src, name: src.name + ' (копия)', lastPlayed: undefined, playTime: 0, syncedAt: undefined }, async (copy, t) => {
+    const from = gameDir(id)
+    const total = await countEntries(from)
+    let done = 0
+    await copyDir(from, gameDir(copy.id), (name) => {
+      done++
+      if (done % 20 === 0) t.update(total ? done / total : 1, `Скопировано ${done} из ${total}: ${name}`)
+    })
+  })
+}
+
+/** Копия сборки задачей с прогрессом и отменой; при ошибке недокопированная сборка убирается. */
+function copyInto(title: string, data: Omit<Instance, 'id' | 'createdAt'>, fill: (copy: Instance, t: TaskHandle) => Promise<void>): Promise<Instance> {
+  return withTask(title, async (t) => {
+    const copy = createInstance(data)
+    try {
+      await fill(copy, t)
+      t.throwIfCancelled()
+      return copy
+    } catch (e) {
+      discardInstance(copy.id)
+      throw e
+    }
+  }, true)
 }
 
 /**
@@ -211,7 +241,7 @@ export async function duplicateInstance(id: string): Promise<Instance> {
 export async function rustCopy(id: string): Promise<Instance> {
   const src = getInstance(id)
   if ((src.engine || 'java') === 'rust') throw new Error('Сборка уже на Rust-движке')
-  const copy = createInstance({
+  return copyInto(`Копия «${src.name}» на Rust`, {
     name: src.name + ' (Rust)',
     mcVersion: src.mcVersion,
     loader: 'vanilla',
@@ -220,10 +250,10 @@ export async function rustCopy(id: string): Promise<Instance> {
     group: src.group,
     width: src.width,
     height: src.height
+  }, async (copy, t) => {
+    for (const sub of ['resourcepacks', 'shaderpacks']) {
+      const from = path.join(gameDir(id), sub)
+      if (exists(from)) await copyDir(from, path.join(gameDir(copy.id), sub), (name) => t.detail(name))
+    }
   })
-  for (const sub of ['resourcepacks', 'shaderpacks']) {
-    const from = path.join(gameDir(id), sub)
-    if (exists(from)) await copyDir(from, path.join(gameDir(copy.id), sub))
-  }
-  return copy
 }

@@ -39,6 +39,7 @@ export function CloudCard() {
   const [tokenOpen, setTokenOpen] = useState(false)
   const [token, setToken] = useState('')
   const [busy, setBusy] = useState(false)
+  const [removing, setRemoving] = useState<SyncRemoteInstance | null>(null)
 
   useEffect(() => {
     void refreshCloud()
@@ -139,7 +140,7 @@ export function CloudCard() {
                     </div>
                   </div>
                   {c.state !== 'synced' && <PullButton item={c} small />}
-                  <button className="btn ghost sm icon" title="Удалить из облака" onClick={() => run(() => api.syncRemove(c.id), 'Удалено из облака')}>
+                  <button className="btn ghost sm icon" title="Удалить из облака" onClick={() => setRemoving(c)}>
                     <Trash2 size={14} />
                   </button>
                 </div>
@@ -149,8 +150,24 @@ export function CloudCard() {
         </>
       )}
 
+      {removing && (
+        <Modal
+          title="Удалить из облака?"
+          size="narrow"
+          onClose={() => setRemoving(null)}
+          footer={
+            <>
+              <button className="btn ghost" onClick={() => setRemoving(null)}>Отмена</button>
+              <button className="btn danger" onClick={() => { setRemoving(null); void run(() => api.syncRemove(removing.id), 'Удалено из облака') }}><Trash2 size={15} /> Удалить</button>
+            </>
+          }
+        >
+          Копия сборки «{removing.name}» пропадёт из облака.{removing.state === 'cloud' ? ' На этом ПК её нет, поэтому скачать её больше не получится.' : ' На этом ПК сборка останется.'}
+        </Modal>
+      )}
+
       {device && (
-        <Modal title="Вход через GitHub" size="narrow" onClose={() => setDevice(null)}>
+        <Modal title="Вход через GitHub" size="narrow" onClose={() => { setDevice(null); void api.syncGithubCancel() }}>
           <div className="col" style={{ alignItems: 'center', textAlign: 'center', gap: 14 }}>
             <div className="muted">Откройте страницу GitHub и введите этот код:</div>
             <div className="grad-text mono" style={{ fontSize: 34, fontWeight: 800, letterSpacing: 4 }}>{device.userCode}</div>

@@ -1,16 +1,15 @@
 import fs from 'fs'
 import path from 'path'
-import AdmZip from 'adm-zip'
-import { extractZip, readZipText, zipEntryNames } from '../util/zip'
+import { writeZip, zipFolder, type ZipInput, extractZip, readZipText, zipEntryNames } from '../util/zip'
 import type { Instance, LoaderType } from '@shared/types'
 import { dirs, getSettings } from '../settings'
 import { downloadAll, downloadFile, type DownloadItem } from '../util/net'
 import { safeJoin } from '../util/store'
-import { withTask, withCancellableTask, type TaskHandle } from "../events"
+import { withCancellableTask, type TaskHandle } from "../events"
 import { createInstance, gameDir, discardInstance, getInstance } from '../instances'
 import { ensureInstalled } from '../minecraft/launch'
 import { modrinthVersions, getModrinthVersion, getModrinthProject, type MrVersion } from './modrinth'
-import { cfGet, cfPost, cfDownloadUrl, cfSha1, type CfFile } from './curseforge'
+import { cfGet, cfPost, cfDownloadUrl, cfSha1, type CfFile, curseforgeFiles } from './curseforge'
 import { installProject } from './projects'
 
 interface MrIndex {
@@ -83,7 +82,7 @@ async function installMrpack(file: string, task: TaskHandle, meta: Partial<Insta
 async function installCfZip(file: string, task: TaskHandle, meta: Partial<Instance> = {}): Promise<Instance> {
   const man = JSON.parse((await readZipText(file, 'manifest.json')) || '{}') as CfManifest
   if (!man.minecraft) throw new Error('Повреждённый архив CurseForge: нет manifest.json')
-  const primary = man.minecraft.modLoaders.find((l) => l.primary) || man.minecraft.modLoaders[0]
+  const primary = man.minecraft.modLoaders?.find((l) => l.primary) || man.minecraft.modLoaders?.[0]
   let loader: LoaderType = 'vanilla'
   let loaderVersion: string | undefined
   if (primary) {
@@ -106,11 +105,15 @@ async function installCfZip(file: string, task: TaskHandle, meta: Partial<Instan
     task.detail('Получение списка файлов CurseForge')
     const filesRes = await cfPost<{ data: CfFile[] }>('/mods/files', { fileIds: required.map((f) => f.fileID) })
     const modsRes = await cfPost<{ data: { id: number; classId: number }[] }>('/mods', { modIds: [...new Set(required.map((f) => f.projectID))] })
+    // удалённые автором файлы CurseForge не возвращает — модпак без них может не работать, молчать нельзя
+    const got = new Set(filesRes.data.map((f) => f.id))
+    const lost = required.filter((f) => !got.has(f.fileID))
+    if (lost.length) console.warn('[curseforge] нет файлов:', lost.map((f) => `${f.projectID}/${f.fileID}`).join(', '))
     const classOf = new Map(modsRes.data.map((m) => [m.id, m.classId]))
     const folder = (cls?: number): string => (cls === 12 ? 'resourcepacks' : cls === 6552 ? 'shaderpacks' : cls === 17 ? 'saves' : 'mods')
     const items: DownloadItem[] = filesRes.data.map((f) => ({
       url: cfDownloadUrl(f),
-      path: safeJoin(gdir, path.join(folder(classOf.get(f.modId)), f.fileName)),
+      path: safeJoin(gdir, path.join(folder(classOf.get(f.modId)), path.basename(f.fileName))),
       sha1: cfSha1(f),
       size: f.fileLength
     }))
@@ -123,6 +126,7 @@ async function installCfZip(file: string, task: TaskHandle, meta: Partial<Instan
     await extractDirs(file, [man.overrides || 'overrides'], gdir, task.signal)
     task.detail('Установка Minecraft и загрузчика')
     await ensureInstalled(getInstance(inst.id), task)
+    if (lost.length) task.done(`Установлено, но ${lost.length} файл(ов) модпака CurseForge не отдал (удалены авторами): проекты ${lost.slice(0, 5).map((f) => f.projectID).join(', ')}${lost.length > 5 ? '…' : ''}`)
     return getInstance(inst.id)
   } catch (e) {
     discardInstance(inst.id)
@@ -140,14 +144,15 @@ export function importPackFile(file: string): Promise<Instance> {
   })
 }
 
-export function installModrinthPack(projectId: string, versionId?: string): Promise<Instance> {
+/** Без versionId берётся самая новая версия сборки, а если в каталоге выбрана версия Minecraft (mc) — самая новая для неё. */
+export function installModrinthPack(projectId: string, versionId?: string, mc?: string): Promise<Instance> {
   return withCancellableTask("Установка сборки Modrinth", async (t) => {
     const project = await getModrinthProject(projectId)
     t.detail(project.title)
-    const v: MrVersion = versionId ? await getModrinthVersion(versionId) : (await modrinthVersions(projectId))[0]
+    const v: MrVersion = versionId ? await getModrinthVersion(versionId) : (mc && (await modrinthVersions(projectId, mc))[0]) || (await modrinthVersions(projectId))[0]
     if (!v) throw new Error('У сборки нет версий')
     const f = v.files.find((x) => x.primary) || v.files[0]
-    const file = path.join(dirs.cache(), 'packs', f.filename)
+    const file = path.join(dirs.cache(), 'packs', path.basename(f.filename))
     await downloadFile({ url: f.url, path: file, sha1: f.hashes.sha1 }, undefined, 3, t.signal)
     const inst = await installMrpack(file, t, {
       name: project.title,
@@ -159,14 +164,16 @@ export function installModrinthPack(projectId: string, versionId?: string): Prom
   })
 }
 
-export function installCurseforgePack(projectId: string, fileId?: string): Promise<Instance> {
+export function installCurseforgePack(projectId: string, fileId?: string, mc?: string): Promise<Instance> {
   return withCancellableTask("Установка сборки CurseForge", async (t) => {
     const mod = (await cfGet<{ data: { name: string; logo?: { thumbnailUrl: string }; latestFiles: CfFile[] } }>(`/mods/${projectId}`)).data
     t.detail(mod.name)
-    const f = fileId
-      ? (await cfGet<{ data: CfFile }>(`/mods/${projectId}/files/${fileId}`)).data
+    const pick = fileId || (mc ? (await curseforgeFiles(projectId, mc))[0]?.id : undefined)
+    const f = pick
+      ? (await cfGet<{ data: CfFile }>(`/mods/${projectId}/files/${pick}`)).data
       : [...mod.latestFiles].sort((a, b) => +new Date(b.fileDate) - +new Date(a.fileDate))[0]
-    const file = path.join(dirs.cache(), 'packs', f.fileName)
+    if (!f) throw new Error('У сборки нет файлов')
+    const file = path.join(dirs.cache(), 'packs', path.basename(f.fileName))
     await downloadFile({ url: cfDownloadUrl(f), path: file, sha1: cfSha1(f) }, undefined, 3, t.signal)
     const inst = await installCfZip(file, t, {
       name: mod.name,
@@ -181,7 +188,8 @@ export function installCurseforgePack(projectId: string, fileId?: string): Promi
 /** Сборка по прямой ссылке (например, .mrpack из релизов GitHub). */
 export function installPackFromUrl(url: string, name?: string): Promise<Instance> {
   return withCancellableTask(`Скачивание ${name || "сборки"}`, async (t) => {
-    const fname = decodeURIComponent(new URL(url).pathname.split('/').pop() || 'pack.mrpack')
+    // «%2F» в адресе после декодирования стал бы путём — берём только имя файла
+    const fname = path.basename(decodeURIComponent(new URL(url).pathname.split('/').pop() || '')).replace(/[\\/:*?"<>|]/g, '_') || 'pack.mrpack'
     const file = path.join(dirs.cache(), 'packs', fname)
     let got = 0
     await downloadFile({ url, path: file }, (n) => { got += n; t.update(0.02, `Скачано ${(got / 1048576).toFixed(1)} МБ`) }, 3, t.signal)
@@ -215,21 +223,22 @@ export async function installCurseforgeProject(instanceId: string, projectId: st
 /** Экспорт сборки в .mrpack-совместимый zip (моды кладутся целиком в overrides). */
 export function exportInstance(instanceId: string, target: string): Promise<void> {
   const inst = getInstance(instanceId)
-  return withTask(`Экспорт «${inst.name}»`, async () => {
-    const zip = new AdmZip()
+  return withCancellableTask(`Экспорт «${inst.name}»`, async (t) => {
+    const files: ZipInput[] = []
     const deps: Record<string, string> = { minecraft: inst.mcVersion }
     const key = { fabric: 'fabric-loader', quilt: 'quilt-loader', forge: 'forge', neoforge: 'neoforge', vanilla: '' }[inst.loader]
-    if (key && inst.loaderVersion) deps[key] = inst.loaderVersion
-    zip.addFile('modrinth.index.json', Buffer.from(JSON.stringify({ formatVersion: 1, game: 'minecraft', versionId: '1.0.0', name: inst.name, files: [], dependencies: deps }, null, 2)))
+    if (key && inst.loaderVersion) deps[key] = inst.loader === 'neoforge' ? inst.loaderVersion.replace(/^1\.20\.1-/, '') : inst.loaderVersion
+    const index = Buffer.from(JSON.stringify({ formatVersion: 1, game: 'minecraft', versionId: '1.0.0', name: inst.name, files: [], dependencies: deps }, null, 2))
+    files.push({ name: 'modrinth.index.json', data: index, size: index.length })
     const gdir = gameDir(instanceId)
     for (const d of ['mods', 'config', 'resourcepacks', 'shaderpacks', 'kubejs', 'defaultconfigs', 'scripts']) {
       const p = path.join(gdir, d)
-      if (fs.existsSync(p)) zip.addLocalFolder(p, `overrides/${d}`)
+      if (fs.existsSync(p)) files.push(...(await zipFolder(p, `overrides/${d}`)))
     }
     for (const f of ['options.txt', 'servers.dat']) {
       const p = path.join(gdir, f)
-      if (fs.existsSync(p)) zip.addLocalFile(p, 'overrides')
+      if (fs.existsSync(p)) files.push({ file: p, name: `overrides/${f}`, size: fs.statSync(p).size })
     }
-    await zip.writeZipPromise(target)
+    await writeZip(target, files, (done, total) => t.update(done / total, `${Math.round(done / 1048576)} из ${Math.round(total / 1048576)} МБ`), t.signal)
   })
 }

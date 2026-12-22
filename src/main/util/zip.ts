@@ -1,8 +1,11 @@
 import fs from 'fs'
 import path from 'path'
 import { pipeline } from 'stream/promises'
+import { Transform } from 'stream'
 import yauzl from 'yauzl'
+import yazl from 'yazl'
 import { CancelledError } from './cancel'
+import { renameRetry } from './store'
 
 /*
  * Асинхронная работа с zip/jar без загрузки архива в память целиком.
@@ -93,4 +96,74 @@ export async function extractZip(file: string, target: (name: string) => string 
     onFile?.(e.fileName)
   })
   return n
+}
+
+export interface ZipInput {
+  /** файл на диске */
+  file?: string
+  /** или готовое содержимое */
+  data?: Buffer
+  /** путь внутри архива через «/» */
+  name: string
+  size: number
+}
+
+/** Все файлы папки для writeZip; skip — пропустить файл по имени внутри архива. */
+export async function zipFolder(dir: string, prefix: string, skip?: (name: string) => boolean): Promise<ZipInput[]> {
+  const out: ZipInput[] = []
+  const walk = async (cur: string, rel: string): Promise<void> => {
+    for (const e of await fs.promises.readdir(cur, { withFileTypes: true })) {
+      const p = path.join(cur, e.name)
+      const name = `${rel}/${e.name}`
+      if (e.isDirectory()) await walk(p, name)
+      else if (e.isFile() && !skip?.(name)) out.push({ file: p, name, size: (await fs.promises.stat(p)).size })
+    }
+  }
+  await walk(dir, prefix)
+  return out
+}
+
+/** уже сжатое второй раз не сжимаем — только трата времени */
+const PACKED = /\.(jar|zip|png|jpe?g|ogg|mp[34]|gz|mca|mcr|disabled)$/i
+
+/**
+ * Пишет zip потоком: память не растёт с размером мира, окно не замирает, архив может быть больше 2 ГБ.
+ * До полного завершения архив лежит рядом под именем .part — при ошибке или отмене не остаётся битого файла.
+ */
+export async function writeZip(target: string, items: ZipInput[], onProgress?: (done: number, total: number) => void, signal?: AbortSignal): Promise<void> {
+  const total = items.reduce((s, i) => s + i.size, 0) || 1
+  let done = 0
+  const zip = new yazl.ZipFile()
+  const tmp = target + '.part'
+  const counter = new Transform({
+    transform(chunk: Buffer, _enc, cb) {
+      done += chunk.length
+      try {
+        onProgress?.(Math.min(done, total), total)
+        cb(null, chunk)
+      } catch (e) {
+        cb(e as Error)
+      }
+    }
+  })
+  try {
+    const written = pipeline(zip.outputStream as unknown as NodeJS.ReadableStream, counter, fs.createWriteStream(tmp), { signal })
+    // ошибка чтения одного из файлов приходит событием архива, а не потока — без этого запись зависла бы навсегда
+    const failed = new Promise<never>((_resolve, reject) => zip.on('error', reject))
+    failed.catch(() => undefined)
+    for (const i of items) {
+      const opts = { compress: !PACKED.test(i.name) }
+      if (i.data) zip.addBuffer(i.data, i.name, opts)
+      else zip.addFile(i.file!, i.name, opts)
+    }
+    zip.end()
+    written.catch(() => undefined)
+    await Promise.race([written, failed])
+    await fs.promises.rm(target, { force: true })
+    renameRetry(tmp, target)
+  } catch (e) {
+    await fs.promises.rm(tmp, { force: true, maxRetries: 3, retryDelay: 100 }).catch(() => undefined)
+    if (signal?.aborted) throw new CancelledError()
+    throw e
+  }
 }

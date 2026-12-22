@@ -6,6 +6,8 @@ import { pipeline } from 'stream/promises'
 import { app, net, session } from 'electron'
 import { CancelledError, isCancel, throwIfAborted } from './cancel'
 import { getSettings } from '../settings'
+import { renameRetry } from './store'
+import { startProxyBridge, stopProxyBridge } from './proxyBridge'
 import type { DownloadSource, MirrorHealth } from '@shared/types'
 
 export const USER_AGENT = `KIRILLTAN/aurora-launcher/${app.getVersion()} (github.com/KIRILLTAN/aurora-launcher)`
@@ -14,6 +16,7 @@ export interface DownloadItem {
   url: string
   path: string
   sha1?: string
+  sha256?: string
   size?: number
   /** запасные зеркала */
   mirrors?: string[]
@@ -27,6 +30,9 @@ export class HttpError extends Error {
     super(message)
   }
 }
+
+/** Ответа нет вообще (нет интернета, блокировка, тайм-аут) — в отличие от HttpError, где сервер ответил отказом. */
+export class NetworkError extends Error {}
 
 // ---------------- Зеркала (для России и других регионов с плохим доступом) ----------------
 
@@ -67,7 +73,9 @@ export const MIRROR_PROBES: Record<MirrorName, string> = {
   BMCLAPI: 'https://bmclapi2.bangbang93.com/mc/game/version_manifest_v2.json'
 }
 
-const badHosts = new Set<string>()
+/** Хосты, которые недавно не ответили: 10 минут ходим сразу через зеркало, потом пробуем напрямую снова. */
+const badHosts = new Map<string, number>()
+const BAD_HOST_TTL = 10 * 60_000
 
 /** Состояние зеркал: проверяется не чаще раза в 5 минут, ошибки загрузок помечают зеркало «упавшим». */
 const mirrorState: Record<MirrorName, { ok: boolean | null; checkedAt: number; error?: string }> = {
@@ -155,12 +163,12 @@ export function candidates(url: string, method = 'GET'): string[] {
   } catch {
     /* ignore */
   }
-  return badHosts.has(host) ? [mirror, url] : [url, mirror]
+  return Date.now() - (badHosts.get(host) || 0) < BAD_HOST_TTL ? [mirror, url] : [url, mirror]
 }
 
 function markBad(url: string): void {
   try {
-    badHosts.add(new URL(url).host)
+    badHosts.set(new URL(url).host, Date.now())
   } catch {
     /* ignore */
   }
@@ -171,14 +179,39 @@ export function httpFetch(url: string, init: RequestInit = {}): Promise<Response
   return net.fetch(url, { ...init, headers: { 'User-Agent': USER_AGENT, ...(init.headers || {}) } } as RequestInit)
 }
 
-function withTimeout(signal: AbortSignal | null | undefined, ms: number): AbortSignal {
-  const t = AbortSignal.timeout(ms)
-  return signal ? AbortSignal.any([signal, t]) : t
+/** Сколько ждём тело ответа (json, текст) после заголовков: на медленном интернете ответ на пару МБ идёт долго. */
+const BODY_TIMEOUT = 90_000
+
+/**
+ * Запрос с отдельными сроками: headersMs — на ответ сервера, bodyMs — на приём тела (0 — без срока).
+ * Общий таймер на всё нельзя: он обрывал бы долгие, но нормально идущие загрузки.
+ */
+export async function timedFetch(url: string, init: RequestInit, headersMs: number, bodyMs = BODY_TIMEOUT): Promise<Response> {
+  const ctl = new AbortController()
+  const expire = (): void => ctl.abort(new DOMException('Сервер не ответил вовремя', 'TimeoutError'))
+  let timer = setTimeout(expire, headersMs)
+  try {
+    const res = await httpFetch(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, ctl.signal]) : ctl.signal })
+    clearTimeout(timer)
+    if (bodyMs) {
+      timer = setTimeout(expire, bodyMs)
+      timer.unref()
+    }
+    return res
+  } catch (e) {
+    clearTimeout(timer)
+    if (ctl.signal.aborted && !init.signal?.aborted) throw ctl.signal.reason
+    throw e
+  }
 }
 
 const retryable = (status: number): boolean => status === 403 || status === 429 || status === 451 || status >= 500
 
+/** Ошибки шлюза: сам сайт жив, но не успел ответить (коды 52x — у Cloudflare). */
+const GATEWAY = new Set([502, 503, 504, 520, 521, 522, 523, 524])
+
 async function request(url: string, init: RequestInit, timeout: number): Promise<Response> {
+  const isGet = (init.method || 'GET').toUpperCase() === 'GET'
   const list = candidates(url, (init.method || 'GET').toUpperCase())
   let lastErr: unknown
   for (let i = 0; i < list.length; i++) {
@@ -189,7 +222,12 @@ async function request(url: string, init: RequestInit, timeout: number): Promise
     // ключ CurseForge не отправляем на сторонние зеркала
     if (isMirror) delete headers['x-api-key']
     try {
-      const res = await httpFetch(u, { ...init, headers, signal: withTimeout(init.signal, timeout) })
+      let res = await timedFetch(u, { ...init, headers }, timeout)
+      // «шлюз не дождался сервера» у зеркал проходит со второго-третьего раза, а другого источника уже нет
+      for (let n = 1; last && n <= 2 && isGet && GATEWAY.has(res.status) && !init.signal?.aborted; n++) {
+        await new Promise((r) => setTimeout(r, 700 * n))
+        res = await timedFetch(u, { ...init, headers }, timeout)
+      }
       // ответ зеркала с ошибкой (404 — «ещё не проиндексировано») — идём к следующему источнику
       if (res.ok || last || (!isMirror && !retryable(res.status))) {
         noteSource(url, u, res.ok, res.ok ? undefined : `HTTP ${res.status}`)
@@ -205,7 +243,8 @@ async function request(url: string, init: RequestInit, timeout: number): Promise
       if (!isMirror) markBad(url)
     }
   }
-  throw new Error(`${describeNetError(lastErr)} (${list.map(sourceLabel).join(' → ')})`)
+  const text = `${describeNetError(lastErr)} (${list.map(sourceLabel).join(' → ')})`
+  throw lastErr instanceof HttpError ? new HttpError(lastErr.status, text) : new NetworkError(text)
 }
 
 /** Человеческое описание сетевой ошибки. */
@@ -218,7 +257,7 @@ export function describeNetError(e: unknown): string {
     if (e.status >= 500) return `Сервер недоступен (HTTP ${e.status})`
     return msg
   }
-  if (/timeout|timed out|TimeoutError/i.test(msg) || (e as Error)?.name === 'TimeoutError') return 'Сервер не ответил вовремя'
+  if (/timeout|timed out|TimeoutError|не ответил вовремя/i.test(msg) || (e as Error)?.name === 'TimeoutError') return 'Сервер не ответил вовремя'
   if (/ERR_NAME_NOT_RESOLVED|ENOTFOUND/.test(msg)) return 'Адрес сервера не найден (DNS)'
   if (/ERR_CONNECTION_(RESET|CLOSED|REFUSED)|ECONNRESET|ECONNREFUSED/.test(msg)) return 'Соединение сброшено — возможно, сайт заблокирован'
   if (/ERR_PROXY|ERR_TUNNEL/.test(msg)) return 'Ошибка прокси/VPN — проверьте адрес и порт в настройках'
@@ -237,6 +276,13 @@ function sourceLabel(u: string): string {
   }
 }
 
+/** Ошибка ответа понятным текстом; тело ответа оставляем там, где сервер объясняет причину (400, 401…). */
+function httpError(status: number, url: string, body = ''): HttpError {
+  const raw = `HTTP ${status} ${url}${body ? ': ' + body : ''}`
+  const text = describeNetError(new HttpError(status, raw))
+  return new HttpError(status, text === raw ? raw : `${text} (${sourceLabel(url)})`)
+}
+
 export async function fetchJson<T>(url: string, init: RequestInit = {}): Promise<T> {
   const res = await request(url, { ...init, headers: { Accept: 'application/json', ...(init.headers || {}) } }, 15000)
   if (!res.ok) {
@@ -246,14 +292,14 @@ export async function fetchJson<T>(url: string, init: RequestInit = {}): Promise
     } catch {
       /* ignore */
     }
-    throw new HttpError(res.status, `HTTP ${res.status} ${url}${body ? ': ' + body : ''}`)
+    throw httpError(res.status, url, body)
   }
   return (await res.json()) as T
 }
 
 export async function fetchText(url: string): Promise<string> {
   const res = await request(url, {}, 15000)
-  if (!res.ok) throw new HttpError(res.status, `HTTP ${res.status} ${url}`)
+  if (!res.ok) throw httpError(res.status, url)
   return res.text()
 }
 
@@ -284,6 +330,10 @@ async function isPresentAsync(item: DownloadItem): Promise<boolean> {
   }
 }
 
+/** Какие временные файлы сейчас пишутся: две загрузки одного файла не должны писать в один .part. */
+const partBusy = new Set<string>()
+let partSeq = 0
+
 /** Файл уже скачан и выглядит целым (по размеру; sha1 проверяется при загрузке). */
 export function isPresent(item: DownloadItem): boolean {
   try {
@@ -304,25 +354,24 @@ export async function downloadFile(item: DownloadItem, onBytes?: (n: number) => 
   for (let i = 0; i < total; i++) {
     const url = urls[i % urls.length]
     throwIfAborted(signal)
-    const tmp = item.path + '.part'
+    const tmp = partBusy.has(item.path + '.part') ? `${item.path}.${++partSeq}.part` : item.path + '.part'
+    partBusy.add(tmp)
     let got = 0
     try {
       await fs.promises.mkdir(path.dirname(item.path), { recursive: true })
       // ждём заголовки не дольше 20 с, а при «зависшей» передаче (нет данных 30 с) — обрываем
       const stall = new AbortController()
-      const connect = AbortSignal.timeout(20000)
-      const res = await httpFetch(url, { signal: AbortSignal.any([...(signal ? [signal] : []), stall.signal, connect]) }).catch((e) => {
-        if (connect.aborted && !signal?.aborted) throw new Error('Сервер не ответил вовремя')
-        throw e
-      })
+      const res = await timedFetch(url, { signal: AbortSignal.any([...(signal ? [signal] : []), stall.signal]) }, 20000, 0)
       if (!res.ok || !res.body) throw new HttpError(res.status, `HTTP ${res.status} ${url}`)
       let watchdog = setTimeout(() => stall.abort(), 30000)
       const hash = crypto.createHash('sha1')
+      const hash256 = item.sha256 ? crypto.createHash('sha256') : null
       const counter = new Transform({
         transform(chunk: Buffer, _enc, cb) {
           clearTimeout(watchdog)
           watchdog = setTimeout(() => stall.abort(), 30000)
           hash.update(chunk)
+          hash256?.update(chunk)
           got += chunk.length
           try {
             onBytes?.(chunk.length)
@@ -341,11 +390,10 @@ export async function downloadFile(item: DownloadItem, onBytes?: (n: number) => 
         clearTimeout(watchdog)
       }
       const digest = hash.digest('hex')
-      if (item.sha1 && digest !== item.sha1.toLowerCase()) {
-        fs.rmSync(tmp, { force: true })
+      if ((item.sha1 && digest !== item.sha1.toLowerCase()) || (hash256 && hash256.digest('hex') !== item.sha256!.toLowerCase())) {
         throw new Error(`Контрольная сумма не совпала: ${path.basename(item.path)}`)
       }
-      fs.renameSync(tmp, item.path)
+      renameRetry(tmp, item.path)
       noteSource(item.url, url, true)
       return url
     } catch (e) {
@@ -362,8 +410,10 @@ export async function downloadFile(item: DownloadItem, onBytes?: (n: number) => 
       }
       if (signal?.aborted || isCancel(e)) throw new CancelledError()
       if (e instanceof HttpError && e.status === 404 && urls.length === 1) break
-      if (url === item.url) markBad(item.url)
+      if (url === item.url && !(e instanceof HttpError && e.status === 404)) markBad(item.url)
       await new Promise((r) => setTimeout(r, 300 * (i + 1)))
+    } finally {
+      partBusy.delete(tmp)
     }
   }
   throw new Error(`${describeNetError(lastErr)} (источники: ${urls.map(sourceLabel).join(', ')})`)
@@ -434,16 +484,34 @@ export async function downloadAll(
 
 // ---------------- Свой VPN / прокси ----------------
 
+let proxyKey: string | null = null
+
 /** Применяет прокси из настроек ко всем запросам лаунчера (или системный прокси, если выключен). */
 export async function applyProxy(): Promise<void> {
   const p = getSettings().proxy
-  const config: Electron.ProxyConfig =
-    p?.enabled && p.host && p.port
-      ? { proxyRules: `${p.type === 'socks5' ? 'socks5' : 'http'}://${p.host}:${p.port}`, proxyBypassRules: '<local>' }
-      : { mode: 'system' }
-  for (const s of [session.defaultSession, session.fromPartition('persist:aurora-ms')]) {
-    await s.setProxy(config)
-    await s.closeAllConnections()
+  const on = !!(p?.enabled && p.host && p.port)
+  // настройки не менялись — не рвём идущие загрузки
+  const key = on ? JSON.stringify([p!.type, p!.host, p!.port, p!.user, p!.pass]) : 'system'
+  if (key === proxyKey) return
+  let config: Electron.ProxyConfig = { mode: 'system' }
+  try {
+    if (on && p!.user) {
+      // логин и пароль Chromium к запросам лаунчера не добавляет (а для SOCKS5 не умеет вовсе) — это делает локальный мост
+      const port = await startProxyBridge({ type: p!.type === 'socks5' ? 'socks5' : 'http', host: p!.host, port: p!.port, user: p!.user, pass: p!.pass || '' })
+      config = { proxyRules: `http://127.0.0.1:${port}`, proxyBypassRules: '<local>' }
+    } else {
+      stopProxyBridge()
+      if (on) config = { proxyRules: `${p!.type === 'socks5' ? 'socks5' : 'http'}://${p!.host}:${p!.port}`, proxyBypassRules: '<local>' }
+    }
+    // обновления лаунчера electron-updater качает в своей сессии — прокси нужен и ей
+    for (const s of [session.defaultSession, session.fromPartition('persist:aurora-ms'), session.fromPartition('electron-updater', { cache: false })]) {
+      await s.setProxy(config)
+      await s.closeAllConnections()
+    }
+    proxyKey = key
+  } catch (e) {
+    proxyKey = null
+    console.error('[proxy]', e)
   }
   badHosts.clear()
 }

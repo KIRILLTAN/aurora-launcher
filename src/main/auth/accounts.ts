@@ -3,7 +3,7 @@ import path from 'path'
 import crypto from 'crypto'
 import type { Account } from '@shared/types'
 import { readJson, writeJson, uid } from '../util/store'
-import { fetchJson, httpFetch, USER_AGENT, HttpError } from '../util/net'
+import { fetchJson, timedFetch, USER_AGENT, HttpError, NetworkError } from '../util/net'
 import { getSettings, updateSettings } from '../settings'
 import { hasOfflineSkin, offlineSkinServer, setOfflineSkin, removeOfflineSkin } from './offlineSkins'
 
@@ -40,7 +40,15 @@ function loadAll(): StoredAccount[] {
   return readJson<StoredAccount[]>(file(), [])
 }
 function saveAll(list: StoredAccount[]): void {
-  writeJson(file(), list)
+  writeJson(file(), list, true)
+}
+/** Меняет один аккаунт в свежем списке: пока шёл запрос, список могли изменить. */
+function patchStored(id: string, patch: Partial<StoredAccount>): void {
+  const list = loadAll()
+  const i = list.findIndex((a) => a.id === id)
+  if (i < 0) return
+  list[i] = { ...list[i], ...patch }
+  saveAll(list)
 }
 function strip(a: StoredAccount): Account {
   const { secret: _s, ...rest } = a
@@ -183,7 +191,7 @@ async function minecraftFromMs(msAccess: string): Promise<{ token: string; expir
       })
     }
   )
-  const xstsRes = await httpFetch('https://xsts.auth.xboxlive.com/xsts/authorize', {
+  const xstsRes = await timedFetch('https://xsts.auth.xboxlive.com/xsts/authorize', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': USER_AGENT },
     body: JSON.stringify({
@@ -191,7 +199,7 @@ async function minecraftFromMs(msAccess: string): Promise<{ token: string; expir
       RelyingParty: 'rp://api.minecraftservices.com/',
       TokenType: 'JWT'
     })
-  })
+  }, 20000)
   const xsts = (await xstsRes.json()) as { Token: string; DisplayClaims: { xui: { uhs: string }[] }; XErr?: number }
   if (!xstsRes.ok) throw new Error(XERR[String(xsts.XErr)] || `Ошибка Xbox (XSTS ${xstsRes.status})`)
   const uhs = xsts.DisplayClaims.xui[0].uhs
@@ -256,11 +264,11 @@ interface YggAuth {
 export async function loginYggdrasil(server: string, username: string, password: string, serverName?: string): Promise<Account> {
   const clientToken = crypto.randomUUID().replace(/-/g, '')
   const base = yggBase(server)
-  const res = await httpFetch(`${base}/authenticate`, {
+  const res = await timedFetch(`${base}/authenticate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'User-Agent': USER_AGENT },
     body: JSON.stringify({ agent: { name: 'Minecraft', version: 1 }, username, password, clientToken, requestUser: true })
-  })
+  }, 20000)
   const data = (await res.json().catch(() => ({}))) as YggAuth & { errorMessage?: string; error?: string }
   if (!res.ok) {
     const msg = data.errorMessage || data.error || `HTTP ${res.status}`
@@ -299,8 +307,7 @@ export interface LaunchAuth {
 }
 
 export async function getLaunchAuth(id: string): Promise<LaunchAuth> {
-  const list = loadAll()
-  const stored = list.find((a) => a.id === id)
+  const stored = loadAll().find((a) => a.id === id)
   if (!stored) throw new Error('Аккаунт не найден — добавьте его во вкладке «Аккаунты»')
   const secret = unseal(stored.secret)
   const acc = strip(stored)
@@ -316,39 +323,46 @@ export async function getLaunchAuth(id: string): Promise<LaunchAuth> {
   if (stored.type === 'microsoft') {
     if (!secret.mcToken || !secret.mcExpires || secret.mcExpires < Date.now()) {
       if (!secret.msRefresh) throw new Error('Сессия Microsoft истекла — войдите заново')
-      const ms = await msToken({ refresh_token: secret.msRefresh, grant_type: 'refresh_token' })
-      const mc = await minecraftFromMs(ms.access_token)
-      secret.msRefresh = ms.refresh_token
-      secret.mcToken = mc.token
-      secret.mcExpires = mc.expires
-      stored.name = mc.profile.name
-      stored.skinUrl = mc.profile.skins?.find((s) => s.state === 'ACTIVE')?.url
-      stored.secret = seal(secret)
-      saveAll(list)
+      try {
+        const ms = await msToken({ refresh_token: secret.msRefresh, grant_type: 'refresh_token' })
+        // новый токен обновления сохраняем сразу: старый после обмена может перестать действовать
+        secret.msRefresh = ms.refresh_token || secret.msRefresh
+        patchStored(id, { secret: seal(secret) })
+        const mc = await minecraftFromMs(ms.access_token)
+        secret.mcToken = mc.token
+        secret.mcExpires = mc.expires
+        stored.name = mc.profile.name
+        stored.skinUrl = mc.profile.skins?.find((s) => s.state === 'ACTIVE')?.url
+        patchStored(id, { name: stored.name, skinUrl: stored.skinUrl, secret: seal(secret) })
+      } catch (e) {
+        if (e instanceof HttpError && (e.status === 400 || e.status === 401)) throw new Error('Сессия Microsoft истекла — войдите заново')
+        // нет связи с Microsoft: в одиночную игру можно зайти и со старым токеном, как в официальном лаунчере
+        if (!(e instanceof NetworkError) || !secret.mcToken) throw e
+      }
     }
     return { account: strip(stored), name: stored.name, uuid: stored.uuid, accessToken: secret.mcToken!, userType: 'msa', xuid: '0' }
   }
 
   // Yggdrasil: проверяем токен и обновляем при необходимости
   const base = yggBase(stored.server || ELY_SERVER)
-  const ok = await httpFetch(`${base}/validate`, {
+  const ok = await timedFetch(`${base}/validate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ accessToken: secret.accessToken, clientToken: secret.clientToken })
-  })
-    .then((r) => r.ok)
+  }, 10000)
+    // 5xx — сервер лежит, а не «токен плохой»
+    .then((r) => r.ok || r.status >= 500)
     .catch(() => true) // нет сети — пробуем со старым токеном
   if (!ok) {
-    const r = await httpFetch(`${base}/refresh`, {
+    const r = await timedFetch(`${base}/refresh`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ accessToken: secret.accessToken, clientToken: secret.clientToken, requestUser: true })
-    })
+    }, 20000)
     if (!r.ok) throw new Error(`Сессия ${stored.serverName || 'Ely.by'} истекла — войдите заново`)
     const d = (await r.json()) as YggAuth
     secret.accessToken = d.accessToken
-    stored.secret = seal(secret)
-    saveAll(list)
+    patchStored(id, { secret: seal(secret) })
   }
   return {
     account: acc,
