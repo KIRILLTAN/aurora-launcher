@@ -533,8 +533,8 @@ export async function testConnection(): Promise<{ name: string; ok: boolean; ms:
       const t = Date.now()
       try {
         const res = await httpFetch(url, { signal: AbortSignal.timeout(10000) })
-        // для CDN без индексной страницы важен сам ответ сервера, а не код
-        const ok = res.ok || (url.endsWith('forgecdn.net/') && res.status < 500)
+        // у CDN нет индексной страницы, а GitHub отвечает 403, когда исчерпан часовой лимит на IP, — важно, что сервер ответил
+        const ok = res.ok || (/forgecdn\.net\/$|api\.github\.com/.test(url) && res.status < 500)
         if (mirror) markMirror(mirror, ok, ok ? undefined : `HTTP ${res.status}`)
         return { name, ok, ms: Date.now() - t, error: ok ? undefined : describeNetError(new HttpError(res.status, `HTTP ${res.status}`)) }
       } catch (e) {
