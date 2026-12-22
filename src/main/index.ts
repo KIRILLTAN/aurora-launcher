@@ -15,7 +15,7 @@ import * as packs from './catalog/modpacks'
 import { installProject, compatibility, type InstallOptions } from './catalog/projects'
 import { listVersions } from './minecraft/versions'
 import { listLoaderVersions } from './minecraft/loaders'
-import { launchInstance, stopInstance, runningIds, getLog, reinstallInstance, changeLoaderVersion } from './minecraft/launch'
+import { setGamesOverHandler, launchInstance, stopInstance, runningIds, gamesActive, isBusy, getLog, reinstallInstance, changeLoaderVersion } from './minecraft/launch'
 import { pommeInfo, isPommeVersion } from './minecraft/pomme'
 import { askAi, aiStatus, buildPrompt } from './crash/ai'
 import { analyzeLastCrash } from './crash/analyzer'
@@ -55,6 +55,7 @@ function createWindow(): void {
     }
   })
   setMainWindow(win)
+  win.on('closed', () => (win = null))
   win.on('ready-to-show', () => win?.show())
   win.on('maximize', () => emit('win:maximized', true))
   win.on('unmaximize', () => emit('win:maximized', false))
@@ -69,6 +70,14 @@ function createWindow(): void {
   })
   if (process.env['ELECTRON_RENDERER_URL']) win.loadURL(process.env['ELECTRON_RENDERER_URL'])
   else win.loadFile(path.join(__dirname, '../renderer/index.html'))
+}
+
+/** Показать окно; если его закрыли, пока шла игра, — открыть заново. */
+function showWindow(): void {
+  if (!win) return createWindow()
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -141,13 +150,14 @@ const handlers: Record<string, Handler> = {
     return instances.rustCopy(id)
   },
   'pomme:info': () => pommeInfo(),
-  'instances:delete': (id: string) => instances.deleteInstance(id, (x) => runningIds().includes(x)),
+  'instances:delete': (id: string) => instances.deleteInstance(id, isBusy),
   'instances:duplicate': (id: string) => instances.duplicateInstance(id),
   'instances:openFolder': (id: string, sub?: string) => {
     // подпапка строго внутри сборки: «../../» вывело бы на любой файл диска
     let dir: string
     try {
-      dir = safeJoin(instances.gameDir(id), sub || '')
+      // «../backups» — бэкапы миров, они лежат рядом с .minecraft
+      dir = safeJoin(instances.instanceDir(instances.getInstance(id).id), path.join('.minecraft', sub || ''))
     } catch {
       throw new Error('Папка вне сборки')
     }
@@ -195,8 +205,8 @@ const handlers: Record<string, Handler> = {
     source === 'modrinth'
       ? (await modrinth.modrinthVersions(projectId, mc, loader)).map(modrinth.toCatalogVersion)
       : curseforge.curseforgeFiles(projectId, mc, loader),
-  'catalog:installPack': (source: 'modrinth' | 'curseforge', projectId: string, versionId?: string) =>
-    source === 'modrinth' ? packs.installModrinthPack(projectId, versionId) : packs.installCurseforgePack(projectId, versionId),
+  'catalog:installPack': (source: 'modrinth' | 'curseforge', projectId: string, versionId?: string, mc?: string) =>
+    source === 'modrinth' ? packs.installModrinthPack(projectId, versionId, mc) : packs.installCurseforgePack(projectId, versionId, mc),
   'catalog:installProject': (source: 'modrinth' | 'curseforge', instanceId: string, projectId: string, type: ProjectType, opts?: InstallOptions) =>
     installProject(source, instanceId, projectId, type, opts),
   'catalog:compat': (source: 'modrinth' | 'curseforge', projectId: string, type: ProjectType) => compatibility(source, projectId, type),
@@ -236,6 +246,7 @@ const handlers: Record<string, Handler> = {
   // облачная синхронизация сборок
   'sync:status': () => sync.syncStatus(),
   'sync:githubStart': () => sync.startGithubLogin(),
+  'sync:githubCancel': () => sync.cancelGithubLogin(),
   'sync:githubToken': (token: string) => sync.loginGithubToken(token),
   'sync:folder': async () => {
     const r = await dialog.showOpenDialog(win!, { title: 'Папка в облаке (Яндекс Диск, OneDrive, Google Drive…)', properties: ['openDirectory', 'createDirectory'] })
@@ -256,6 +267,7 @@ const handlers: Record<string, Handler> = {
   'features:worlds': (id: string) => features.listWorlds(id),
   'features:backupWorld': (id: string, folder: string) => features.backupWorld(id, folder),
   'features:screenshots': (id: string) => features.listScreenshots(id),
+  'features:screenshot': (id: string, file: string) => features.readScreenshot(id, file),
   'shell:showItem': (p: string) => shell.showItemInFolder(p),
   'task:cancel': (id: string) => cancelTask(id),
   'overlay:icon': (id: string) => overlayIcon(id),
@@ -289,10 +301,7 @@ for (const [channel, fn] of Object.entries(handlers)) {
 }
 
 // Показываем окно лаунчера обратно, когда игра закрылась
-ipcMain.on('win:show', () => {
-  win?.show()
-  win?.focus()
-})
+ipcMain.on('win:show', () => showWindow())
 
 // окно оверлея лежит поверх игры: Chromium на Windows считает его «перекрытым» и замедляет отрисовку
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion')
@@ -303,11 +312,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   app.on('second-instance', () => {
-    if (win) {
-      if (win.isMinimized()) win.restore()
-      win.show()
-      win.focus()
-    }
+    if (app.isReady()) showWindow()
   })
   app.whenReady().then(() => {
     app.setAppUserModelId('com.kirilltan.aurora')
@@ -376,15 +381,17 @@ app.whenReady().then(() => {
 
 app.on('will-quit', () => shutdownOverlay())
 
-// логин/пароль для своего прокси
-app.on('login', (event, _wc, _details, authInfo, callback) => {
-  const p = getSettings().proxy
-  if (authInfo.isProxy && p?.enabled && p.user) {
-    event.preventDefault()
-    callback(p.user, p.pass || '')
-  }
+app.on('window-all-closed', () => {
+  if (!gamesActive()) app.quit()
 })
 
-app.on('window-all-closed', () => {
-  if (runningIds().length === 0) app.quit()
+// окно закрыли, пока шла игра: лаунчер ждёт её конца (время игры, разбор краша, облако) и затем выходит сам
+setGamesOverHandler((crash) => {
+  if (win) return
+  if (!crash) return app.quit()
+  // игра упала — открываем лаунчер с разбором
+  createWindow()
+  win!.webContents.once('did-finish-load', () => setTimeout(() => emit('game:exit', crash), 800))
 })
+
+app.on('activate', () => showWindow())

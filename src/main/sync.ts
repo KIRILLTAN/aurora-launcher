@@ -5,13 +5,13 @@ import { app, shell } from 'electron'
 import type { Instance, SyncRemoteInstance, SyncStatus } from '@shared/types'
 import { getSettings } from './settings'
 import { createInstance, gameDir, getInstance, listInstances, saveInstance } from './instances'
-import { fetchJson, httpFetch, downloadAll, sha1File, USER_AGENT, type DownloadItem } from './util/net'
-import { readJson, writeJson, exists, ensureDir, safeJoin } from './util/store'
+import { fetchJson, timedFetch, downloadAll, sha1File, USER_AGENT, type DownloadItem } from './util/net'
+import { readJson, writeJson, exists, ensureDir, safeJoin, renameRetry } from './util/store'
 import { sealJson, unsealJson } from './util/secure'
 import { emit, withTask, withCancellableTask, type TaskHandle } from "./events"
 import { HELPER_FILE } from './helper'
 import { cfPost } from './catalog/curseforge'
-import { ensureInstalled } from './minecraft/launch'
+import { ensureInstalled, exclusive } from './minecraft/launch'
 
 /*
  * Синхронизация сборок между компьютерами.
@@ -49,7 +49,7 @@ interface SyncFile {
 
 interface SyncManifest {
   format: 1
-  instance: Omit<Instance, 'versionId' | 'lastPlayed' | 'playTime'>
+  instance: Omit<Instance, 'versionId' | 'lastPlayed' | 'playTime' | 'javaPath'>
   files: SyncFile[]
   configs: { path: string; data: string }[]
   skippedConfigs: string[]
@@ -64,7 +64,7 @@ interface SyncIndex {
 
 const cfgFile = (): string => path.join(app.getPath('userData'), 'sync.json')
 const loadCfg = (): SyncConfig => readJson<SyncConfig>(cfgFile(), {})
-const saveCfg = (c: SyncConfig): void => writeJson(cfgFile(), c)
+const saveCfg = (c: SyncConfig): void => writeJson(cfgFile(), c, true)
 const device = (): string => os.hostname()
 const key = (id: string): string => `instance-${Buffer.from(id).toString('base64url')}.json`
 
@@ -93,7 +93,7 @@ interface Provider {
 
 function gh(token: string) {
   return async <T,>(p: string, init: RequestInit = {}): Promise<T> => {
-    const res = await httpFetch('https://api.github.com' + p, {
+    const res = await timedFetch('https://api.github.com' + p, {
       ...init,
       headers: {
         Authorization: `Bearer ${token}`,
@@ -103,7 +103,7 @@ function gh(token: string) {
         ...(init.body ? { 'Content-Type': 'application/json' } : {}),
         ...(init.headers || {})
       }
-    })
+    }, 30000)
     if (res.status === 401) throw new Error('GitHub: токен недействителен — войдите заново во вкладке «Аккаунты»')
     if (!res.ok) throw new Error(`GitHub ${res.status}: ${(await res.text()).slice(0, 200)}`)
     return (await res.json()) as T
@@ -139,8 +139,10 @@ async function githubProvider(c: SyncConfig): Promise<Provider> {
       const f = (await gist()).files[name]
       if (!f) return null
       if (f.truncated || f.content === undefined) {
-        const r = await httpFetch(f.raw_url, { headers: { Authorization: `Bearer ${token}`, 'User-Agent': USER_AGENT } })
-        return r.ok ? r.text() : null
+        const r = await timedFetch(f.raw_url, { headers: { Authorization: `Bearer ${token}`, 'User-Agent': USER_AGENT } }, 30000)
+        // «не прочитали» — не то же самое, что «файла нет»: иначе список сборок в облаке был бы перезаписан пустым
+        if (!r.ok) throw new Error(`GitHub не отдал файл ${name}: HTTP ${r.status}`)
+        return r.text()
       }
       return f.content
     },
@@ -164,12 +166,18 @@ function folderProvider(c: SyncConfig): Provider {
       for (const [k, v] of Object.entries(changes)) {
         const f = path.join(root, k)
         if (v === null) fs.rmSync(f, { force: true })
-        else fs.writeFileSync(f, v)
+        else {
+          // через временный файл: облачный клиент не должен подхватить половину манифеста
+          fs.writeFileSync(f + '.tmp', v)
+          renameRetry(f + '.tmp', f)
+        }
       }
     },
     async putBlob(sha1, file) {
       const dst = path.join(ensureDir(blobs), sha1)
-      if (!exists(dst)) fs.copyFileSync(file, dst)
+      if (exists(dst)) return
+      await fs.promises.copyFile(file, dst + '.tmp')
+      renameRetry(dst + '.tmp', dst)
     },
     blobPath(sha1) {
       const p = path.join(blobs, sha1)
@@ -205,6 +213,7 @@ export async function startGithubLogin(): Promise<{ userCode: string; uri: strin
     const until = Date.now() + r.expires_in * 1000
     while (!state.cancel && Date.now() < until) {
       await new Promise((res) => setTimeout(res, interval))
+      if (state.cancel) return
       const t = await fetchJson<{ access_token?: string; error?: string }>('https://github.com/login/oauth/access_token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -224,15 +233,30 @@ export async function startGithubLogin(): Promise<{ userCode: string; uri: strin
         return
       }
     }
+    if (!state.cancel) emit('sync:login', { ok: false, error: 'Код истёк — попробуйте снова' })
   })()
   shell.openExternal(r.verification_uri)
   return { userCode: r.user_code, uri: r.verification_uri }
 }
 
+/** Окно с кодом закрыли — больше не ждём подтверждения. */
+export function cancelGithubLogin(): void {
+  if (pendingLogin) pendingLogin.cancel = true
+  pendingLogin = null
+}
+
 export async function loginGithubToken(token: string): Promise<SyncStatus> {
   const user = await gh(token.trim())<{ login: string; avatar_url: string }>('/user')
-  saveCfg({ provider: 'github', token: sealJson(token.trim()), login: user.login, avatar: user.avatar_url })
-  await githubProvider(loadCfg())
+  const prev = loadCfg()
+  const next: SyncConfig = { provider: 'github', token: sealJson(token.trim()), login: user.login, avatar: user.avatar_url }
+  saveCfg(next)
+  try {
+    await githubProvider(next)
+  } catch (e) {
+    // у токена нет права gist — остаёмся при прежнем подключении
+    saveCfg(prev)
+    throw e
+  }
   const s = syncStatus()
   emit('sync:login', { ok: true, status: s })
   return s
@@ -361,7 +385,8 @@ async function buildManifest(inst: Instance, prov: Provider, task?: TaskHandle):
     configs.push({ path: rel, data: fs.readFileSync(path.join(gdir, rel)).toString('base64') })
   }
 
-  const { versionId: _v, lastPlayed: _l, playTime: _p, ...meta } = inst
+  // путь к Java у каждого ПК свой — в облако не отправляем
+  const { versionId: _v, lastPlayed: _l, playTime: _p, javaPath: _j, ...meta } = inst
   return { format: 1, instance: meta, files, configs, skippedConfigs: skipped, updatedAt: Date.now(), device: device() }
 }
 
@@ -369,19 +394,23 @@ async function buildManifest(inst: Instance, prov: Provider, task?: TaskHandle):
 
 async function readIndex(prov: Provider): Promise<SyncIndex> {
   const raw = await prov.read(INDEX)
+  if (!raw?.trim()) return { format: 1, instances: [] }
+  let idx: SyncIndex | null = null
   try {
-    const idx = raw ? (JSON.parse(raw) as SyncIndex) : null
-    if (idx?.instances) return idx
+    idx = JSON.parse(raw) as SyncIndex
   } catch {
-    /* повреждён — пересоздадим */
+    /* ниже */
   }
-  return { format: 1, instances: [] }
+  // не перезаписываем повреждённый список молча: в нём могут быть сборки с других компьютеров
+  if (!Array.isArray(idx?.instances)) throw new Error('Список сборок в облаке повреждён — ничего не изменено. Проверьте файл ' + INDEX)
+  return idx as SyncIndex
 }
 
 export function pushInstances(ids?: string[]): Promise<{ pushed: number; missing: string[] }> {
   return withTask('Синхронизация: отправка в облако', async (t) => {
     const prov = await provider()
     const list = ids ? ids.map(getInstance) : listInstances()
+    const synced: { id: string; at: number }[] = []
     const idx = await readIndex(prov)
     const changes: Record<string, string | null> = {}
     const missing: string[] = []
@@ -403,10 +432,18 @@ export function pushInstances(ids?: string[]): Promise<{ pushed: number; missing
         files: man.files.length
       }
       idx.instances = [entry, ...idx.instances.filter((x) => x.id !== inst.id)]
-      saveInstance({ ...inst, syncedAt: man.updatedAt })
+      synced.push({ id: inst.id, at: man.updatedAt })
     }
     changes[INDEX] = JSON.stringify(idx)
     await prov.write(changes)
+    // отметка — только после успешной отправки и поверх свежих настроек сборки
+    for (const x of synced) {
+      try {
+        saveInstance({ ...getInstance(x.id), syncedAt: x.at })
+      } catch {
+        /* сборку удалили, пока шла отправка */
+      }
+    }
     const c = loadCfg()
     saveCfg({ ...c, lastSync: Date.now() })
     t.done(missing.length ? `Не найдено в каталогах: ${missing.length} файл(ов)` : `Отправлено сборок: ${list.length}`)
@@ -439,12 +476,18 @@ export function removeRemote(id: string): Promise<void> {
 
 /** Скачивает сборку из облака и собирает её 1 в 1. */
 export function pullInstance(id: string): Promise<Instance> {
+  return exclusive(id, 'загрузка из облака', () => pull(id))
+}
+
+function pull(id: string): Promise<Instance> {
   return withCancellableTask("Синхронизация: загрузка из облака", async (t) => {
     const prov = await provider()
     const raw = await prov.read(key(id))
     if (!raw) throw new Error('Сборка не найдена в облаке')
     const man = JSON.parse(raw) as SyncManifest
     t.detail(man.instance.name)
+    // сборки из старых версий лаунчера приходят с чужим путём к Java
+    delete (man.instance as Partial<Instance>).javaPath
     let inst: Instance
     try {
       const cur = getInstance(id)
@@ -454,17 +497,6 @@ export function pullInstance(id: string): Promise<Instance> {
       inst = createInstance({ ...man.instance }, id)
     }
     const gdir = gameDir(id)
-
-    // удаляем лишние моды/паки, которых нет в облачной версии
-    const wanted = new Set(man.files.map((f) => f.path))
-    for (const d of CONTENT_DIRS) {
-      const dir = path.join(gdir, d)
-      if (!exists(dir)) continue
-      for (const name of fs.readdirSync(dir)) {
-        if (name === HELPER_FILE || !/\.(jar|zip)(\.disabled)?$/i.test(name)) continue
-        if (!wanted.has(`${d}/${name}`)) fs.rmSync(path.join(dir, name), { force: true })
-      }
-    }
 
     const items: DownloadItem[] = []
     const missing: string[] = []
@@ -485,6 +517,16 @@ export function pullInstance(id: string): Promise<Instance> {
       signal: t.signal,
       onProgress: (d, n, _b, src) => t.update(0.05 + 0.45 * (n ? d / n : 1), `Файлы: ${d}/${n}${src}`)
     })
+    // лишние моды/паки, которых нет в облачной версии, убираем только теперь — когда всё новое уже скачано
+    const wanted = new Set(man.files.map((f) => f.path))
+    for (const d of CONTENT_DIRS) {
+      const dir = path.join(gdir, d)
+      if (!exists(dir)) continue
+      for (const name of fs.readdirSync(dir)) {
+        if (name === HELPER_FILE || !/\.(jar|zip)(\.disabled)?$/i.test(name)) continue
+        if (!wanted.has(`${d}/${name}`)) fs.rmSync(path.join(dir, name), { force: true })
+      }
+    }
     for (const c of man.configs) {
       const dst = safeJoin(gdir, c.path)
       ensureDir(path.dirname(dst))

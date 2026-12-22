@@ -2,6 +2,7 @@ import fs from 'fs'
 import http from 'http'
 import path from 'path'
 import crypto from 'crypto'
+import { promisify } from 'util'
 import { app } from 'electron'
 import type { Account } from '@shared/types'
 import { readJson, writeJson, ensureDir, exists } from '../util/store'
@@ -38,6 +39,7 @@ export function setOfflineSkin(acc: Account, png: Buffer, slim: boolean): string
 
 export function removeOfflineSkin(uuid: string): void {
   const idx = loadIndex()
+  if (idx[uuid]) fs.rmSync(idx[uuid].file, { force: true })
   delete idx[uuid]
   writeJson(indexFile(), idx)
 }
@@ -50,18 +52,25 @@ export function hasOfflineSkin(uuid: string): boolean {
 // ---------------- Ключи подписи ----------------
 
 let keys: { privateKey: string; publicKey: string } | null = null
-function keyPair(): { privateKey: string; publicKey: string } {
-  if (keys) return keys
+const generateKeyPair = promisify(crypto.generateKeyPair)
+
+/** Ключ создаётся один раз, в фоновом потоке: 4096 бит — это до нескольких секунд расчёта. */
+async function prepareKeys(): Promise<void> {
+  if (keys) return
   const file = path.join(dir(), 'signing-key.json')
   keys = readJson<{ privateKey: string; publicKey: string } | null>(file, null)
   if (!keys) {
-    const k = crypto.generateKeyPairSync('rsa', { modulusLength: 4096 })
+    const k = await generateKeyPair('rsa', { modulusLength: 4096 })
     keys = {
       privateKey: k.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
       publicKey: k.publicKey.export({ type: 'spki', format: 'pem' }).toString()
     }
     writeJson(file, keys)
   }
+}
+
+function keyPair(): { privateKey: string; publicKey: string } {
+  if (!keys) throw new Error('Ключ скин-сервера не готов')
   return keys
 }
 
@@ -129,7 +138,8 @@ function handle(req: http.IncomingMessage, res: http.ServerResponse): void {
     req.on('end', () => {
       let names: string[] = []
       try {
-        names = JSON.parse(body)
+        const v: unknown = JSON.parse(body)
+        if (Array.isArray(v)) names = v.filter((x): x is string => typeof x === 'string').slice(0, 100)
       } catch {
         /* пусто */
       }
@@ -148,15 +158,24 @@ function handle(req: http.IncomingMessage, res: http.ServerResponse): void {
 }
 
 /** Адрес локального скин-сервера (запускается при первом обращении). */
-export function offlineSkinServer(): Promise<string> {
-  if (server) return Promise.resolve(base)
+export async function offlineSkinServer(): Promise<string> {
+  await prepareKeys()
+  if (server) return base
   return new Promise((resolve, reject) => {
-    const s = http.createServer(handle)
+    const s = http.createServer((req, res) => {
+      // кривой запрос (битые проценты в адресе и т. п.) не должен ронять лаунчер
+      try {
+        handle(req, res)
+      } catch (e) {
+        console.warn('[skins]', e)
+        if (!res.headersSent) res.writeHead(400)
+        res.end()
+      }
+    })
     s.on('error', reject)
     s.listen(0, '127.0.0.1', () => {
       server = s
       base = `http://127.0.0.1:${(s.address() as { port: number }).port}`
-      keyPair()
       resolve(base)
     })
   })

@@ -3,7 +3,7 @@ import os from 'os'
 import path from 'path'
 import { spawn, type ChildProcess } from 'child_process'
 import { app } from 'electron'
-import type { GameLog, Instance, JavaInstall } from '@shared/types'
+import type { CrashAnalysis, GameLog, Instance, JavaInstall } from '@shared/types'
 import { dirs, getSettings } from '../settings'
 import { emit, TaskHandle } from '../events'
 import { gameDir, getInstance, saveInstance } from '../instances'
@@ -33,8 +33,47 @@ interface Running {
 
 const running = new Map<string, Running>()
 
+/** Сборки, которые прямо сейчас готовятся к запуску, переустанавливаются или меняют загрузчик. */
+const busy = new Map<string, string>()
+
 export function runningIds(): string[] {
   return [...running.keys()]
+}
+
+/** Сборка запущена или занята — её файлы трогать нельзя. */
+export function isBusy(id: string): boolean {
+  return running.has(id) || busy.has(id)
+}
+
+/** Одна операция над файлами сборки за раз: двойной клик по «Играть» не должен запустить две установки. */
+export async function exclusive<T>(id: string, what: string, fn: () => Promise<T>): Promise<T> {
+  if (running.has(id)) throw new Error(what === 'запуск' ? 'Эта сборка уже запущена' : 'Сборка запущена — сначала закройте игру')
+  const cur = busy.get(id)
+  if (cur) throw new Error(cur === what && what === 'запуск' ? 'Сборка уже запускается' : `Сборка занята: идёт ${cur}`)
+  busy.set(id, what)
+  try {
+    return await fn()
+  } finally {
+    busy.delete(id)
+  }
+}
+
+export interface GameExit {
+  instanceId: string
+  code: number | null
+  analysis: CrashAnalysis | null
+  java: string
+}
+let finishing = 0
+/** Игра идёт или только что закрылась и лаунчер ещё сохраняет время игры и сборку в облако. */
+export function gamesActive(): boolean {
+  return running.size > 0 || finishing > 0
+}
+
+let onGamesOver: (crash: GameExit | null) => void = () => undefined
+/** Вызывается, когда закрылась последняя игра и всё после неё сохранено. */
+export function setGamesOverHandler(fn: (crash: GameExit | null) => void): void {
+  onGamesOver = fn
 }
 
 export function stopInstance(id: string): void {
@@ -83,7 +122,8 @@ export async function ensureInstalled(inst: Instance, task: TaskHandle, force = 
       task
     )
     inst.versionId = versionId
-    saveInstance(inst)
+    // установка идёт минутами: сохраняем только версию, не затирая то, что игрок успел поменять
+    saveInstance({ ...getInstance(inst.id), loaderVersion: inst.loaderVersion, versionId })
   }
   if (force) {
     // чистая установка: маппинги помощника тоже строим заново
@@ -110,7 +150,7 @@ function expandArgs(args: Argument[] | undefined, vars: Record<string, string>, 
 
 function splitArgs(s: string | undefined): string[] {
   if (!s) return []
-  return (s.match(/(?:[^\s"]+|"[^"]*")+/g) || []).map((x) => x.replace(/^"|"$/g, ''))
+  return (s.match(/(?:[^\s"]+|"[^"]*")+/g) || []).map((x) => x.replace(/"/g, ''))
 }
 
 /** log4j XML-события в обычные строки */
@@ -156,8 +196,11 @@ function createLogParser(onLine: (line: string, level?: 'info' | 'warn' | 'error
 const ANSI_RE = /\x1b\[[0-9;?]*[ -\/]*[@-~]/g
 const TRACING_RE = /^\d{4}-\d\d-\d\dT[\d:.]+Z\s+(TRACE|DEBUG|INFO|WARN|ERROR)\s/
 
-export async function launchInstance(id: string, accountId: string | undefined, quickPlayServer?: string): Promise<void> {
-  if (running.has(id)) throw new Error('Эта сборка уже запущена')
+export function launchInstance(id: string, accountId: string | undefined, quickPlayServer?: string): Promise<void> {
+  return exclusive(id, 'запуск', () => launch(id, accountId, quickPlayServer))
+}
+
+async function launch(id: string, accountId: string | undefined, quickPlayServer?: string): Promise<void> {
   const inst = getInstance(id)
   const s = getSettings()
   const rust = (inst.engine || 'java') === 'rust'
@@ -170,8 +213,7 @@ export async function launchInstance(id: string, accountId: string | undefined, 
 
     const v = await ensureInstalled(inst, task, !!inst.cleanInstall)
     if (inst.cleanInstall) {
-      inst.cleanInstall = undefined
-      saveInstance(inst)
+      saveInstance({ ...getInstance(id), cleanInstall: undefined })
     }
     const required = requiredJavaMajor(inst.mcVersion, v.javaVersion?.majorVersion)
     task.detail('Подбор Java')
@@ -232,10 +274,16 @@ export async function launchInstance(id: string, accountId: string | undefined, 
     task.detail('Подготовка помощника')
     const overlay = await prepareOverlay(inst, v).catch((e: Error) => ({ arg: null, reason: e.message }))
     if (overlay.arg) jvm.push(overlay.arg)
+    const notes = overlay.reason ? [`[Aurora] Помощник F6 не запущен: ${overlay.reason}`] : []
     if (auth.injector) {
       task.detail('Подготовка authlib-injector')
-      const injector = await ensureAuthlibInjector()
-      jvm.push(`-javaagent:${asciiPath(injector)}=${auth.injector}`, '-Dauthlibinjector.side=client')
+      const injector = await ensureAuthlibInjector().catch((e: Error) => {
+        // оффлайн-аккаунту он нужен только для своего скина — играть можно и без него
+        if (task.cancelled || auth.account.type !== 'offline') throw e
+        notes.push(`[Aurora] Свой скин в этот раз не покажется: не скачался authlib-injector (${e.message})`)
+        return null
+      })
+      if (injector) jvm.push(`-javaagent:${asciiPath(injector)}=${auth.injector}`, '-Dauthlibinjector.side=client')
     }
     if (v.logging?.client?.argument) {
       const logCfg = path.join(assetsRoot, 'log_configs', v.logging.client.file.id)
@@ -275,15 +323,19 @@ export async function launchInstance(id: string, accountId: string | undefined, 
 
     const logFile = path.join(ensureDir(path.join(gdir, 'logs')), 'aurora-launcher.log')
     const out = fs.createWriteStream(logFile)
-    const masked = args.map((a) => (a === auth.accessToken && a !== '0' ? '••••••' : a))
+    const secrets = [auth.accessToken, px?.pass].filter((x): x is string => !!x && x.length > 2)
+    const mask = (s: string): string => secrets.reduce((acc, x) => acc.split(x).join('••••••'), s)
     out.write(
       `Aurora Launcher ${app.getVersion()} | ${inst.name} | ${v.id}\nJava: ${java.path} (${java.version})\nПамять: ${maxMem} МБ\n` +
         (overlay.reason ? `Помощник: ${overlay.reason}\n` : '') +
-        `${bin} ${masked.join(' ')}\n\n`
+        `${bin} ${mask(args.join(' '))}\n\n`
     )
 
-    const proc = spawn(bin, args, { cwd: gdir, windowsHide: false, env: { ...process.env, JAVA_TOOL_OPTIONS: undefined } })
-    watchGame(inst, proc, out, auth.accessToken, `Java ${java.version} (${java.path})`, overlay.reason ? [`[Aurora] Помощник F6 не запущен: ${overlay.reason}`] : [])
+    const env: NodeJS.ProcessEnv = { ...process.env, JAVA_TOOL_OPTIONS: undefined }
+    // Linux без UTF-8 в языке системы: Java не открыла бы папки с русскими буквами
+    if (process.platform === 'linux' && !/utf-?8/i.test(env.LC_ALL || env.LC_CTYPE || env.LANG || '')) env.LC_ALL = 'C.UTF-8'
+    const proc = spawn(bin, args, { cwd: gdir, windowsHide: false, env })
+    watchGame(inst, proc, out, mask, `Java ${java.version} (${java.path})`, notes)
     task.done('Игра запущена')
   } catch (e) {
     task.fail(e)
@@ -292,7 +344,7 @@ export async function launchInstance(id: string, accountId: string | undefined, 
 }
 
 /** Общая часть для Java и Rust: приоритет, лог в окно и файл, учёт времени, разбор краша. */
-function watchGame(inst: Instance, proc: ChildProcess, out: fs.WriteStream, token: string | undefined, runtime: string, notes: string[]): void {
+function watchGame(inst: Instance, proc: ChildProcess, out: fs.WriteStream, mask: ((s: string) => string) | undefined, runtime: string, notes: string[]): void {
   const id = inst.id
   const s = getSettings()
   if (s.highPriority && proc.pid) {
@@ -304,6 +356,8 @@ function watchGame(inst: Instance, proc: ChildProcess, out: fs.WriteStream, toke
   }
   const r: Running = { proc, startedAt: Date.now(), log: [], runtime }
   running.set(id, r)
+  // журнал — не повод ронять лаунчер (диск заполнен, папка только для чтения)
+  out.on('error', (e) => console.warn('[game log]', e.message))
   emit('game:state', { instanceId: id, running: true })
 
   // строки уходят в окно пачками раз в 150 мс: моды при загрузке пишут десятки тысяч строк
@@ -321,7 +375,7 @@ function watchGame(inst: Instance, proc: ChildProcess, out: fs.WriteStream, toke
     // у Pomme весь журнал идёт через tracing: «2026-…Z  WARN цель: текст» — уровень берём оттуда
     const tl = TRACING_RE.exec(line)?.[1]
     if (tl) level = tl === 'ERROR' ? 'error' : tl === 'WARN' ? 'warn' : 'info'
-    const clean = token && token !== '0' ? line.split(token).join('••••••') : line
+    const clean = mask ? mask(line) : line
     r.log.push(clean)
     if (r.log.length > 6000) r.log.splice(0, r.log.length - 5000)
     out.write(clean + '\n')
@@ -329,26 +383,49 @@ function watchGame(inst: Instance, proc: ChildProcess, out: fs.WriteStream, toke
     if (outbox.length > 2000) outbox.splice(0, outbox.length - 2000)
     if (!flushTimer) flushTimer = setTimeout(flush, 150)
   }
-  const parse = createLogParser(push)
+  const parseLines = createLogParser(push)
+  let outTail = false
+  const parse = (d: string): void => {
+    outTail = !d.endsWith('\n')
+    parseLines(d)
+  }
+  // строка может прийти двумя кусками — собираем целиком
+  let errTail = ''
+  const parseErr = (d: string): void => {
+    const lines = (errTail + d).split(/\r?\n/)
+    errTail = lines.pop() || ''
+    for (const l of lines) if (l) push(l, 'error')
+  }
   for (const n of notes) push(n, 'warn')
   proc.stdout?.setEncoding('utf8')
   proc.stderr?.setEncoding('utf8')
   proc.stdout?.on('data', parse)
-  proc.stderr?.on('data', (d: string) => d.split(/\r?\n/).filter(Boolean).forEach((l) => push(l, 'error')))
+  proc.stderr?.on('data', parseErr)
   proc.on('error', (e) => push(`[Aurora] Не удалось запустить игру: ${e.message}`, 'error'))
 
-  proc.on('close', async (code) => {
+  proc.on('close', async (code, signal) => {
+    // последняя строка без перевода строки (часто это и есть причина краша)
+    if (outTail) parse('\n')
+    parseErr('\n')
     if (flushTimer) clearTimeout(flushTimer)
     flush()
     out.end()
     running.delete(id)
+    finishing++
     lastLogs.set(id, r.log)
-    const cur = getInstance(id)
-    cur.lastPlayed = Date.now()
-    cur.playTime = (cur.playTime || 0) + Math.round((Date.now() - r.startedAt) / 1000)
-    saveInstance(cur)
-    const crashed = !r.stoppedByUser && code !== 0 && code !== null && code !== 130 && code !== 143
-    const analysis = crashed ? await analyzeCrash(cur, code, r.log, r.startedAt).catch(() => null) : null
+    let cur = inst
+    try {
+      cur = getInstance(id)
+      cur.lastPlayed = Date.now()
+      cur.playTime = (cur.playTime || 0) + Math.round((Date.now() - r.startedAt) / 1000)
+      saveInstance(cur)
+    } catch (e) {
+      console.warn('[game]', e)
+    }
+    // код null — процесс убит сигналом: свои остановки (TERM, INT, KILL) не краш, а падение JVM или драйвера — краш
+    const killed = code === null ? !!signal && !['SIGTERM', 'SIGINT', 'SIGKILL', 'SIGHUP'].includes(signal) : code !== 0 && code !== 130 && code !== 143
+    const crashed = !r.stoppedByUser && killed
+    const analysis = crashed ? await analyzeCrash(cur, code ?? -1, r.log, r.startedAt).catch(() => null) : null
     if (running.size === 0 || crashed) {
       const main = mainWindow()
       if (main) {
@@ -356,8 +433,11 @@ function watchGame(inst: Instance, proc: ChildProcess, out: fs.WriteStream, toke
         if (crashed) main.focus()
       }
     }
-    emit('game:exit', { instanceId: id, code, analysis, java: r.runtime })
-    void autoPush(id)
+    const exit: GameExit = { instanceId: id, code, analysis, java: r.runtime }
+    emit('game:exit', exit)
+    await autoPush(id)
+    finishing--
+    if (!gamesActive() && busy.size === 0) onGamesOver(crashed ? exit : null)
   })
 }
 
@@ -403,7 +483,11 @@ async function launchRust(inst: Instance, accountId: string | undefined, task: T
   task.done('Игра запущена')
 }
 
-export async function reinstallInstance(id: string): Promise<void> {
+export function reinstallInstance(id: string): Promise<void> {
+  return exclusive(id, 'переустановка', () => reinstall(id))
+}
+
+async function reinstall(id: string): Promise<void> {
   const inst = getInstance(id)
   const task = new TaskHandle(`Переустановка «${inst.name}»`, true)
   try {
@@ -426,9 +510,12 @@ export async function reinstallInstance(id: string): Promise<void> {
  * Смена версии загрузчика в готовой сборке. Моды, миры и настройки не трогаются;
  * если новая версия не установилась — сборка возвращается к прежней.
  */
-export async function changeLoaderVersion(id: string, loaderVersion: string): Promise<Instance> {
+export function changeLoaderVersion(id: string, loaderVersion: string): Promise<Instance> {
+  return exclusive(id, 'смена загрузчика', () => changeLoader(id, loaderVersion))
+}
+
+async function changeLoader(id: string, loaderVersion: string): Promise<Instance> {
   const inst = getInstance(id)
-  if (runningIds().includes(id)) throw new Error('Сборка запущена — сначала закройте игру')
   if (inst.loader === 'vanilla') throw new Error('У ванильной сборки нет загрузчика')
   if (inst.loaderVersion === loaderVersion) return inst
   const available = await listLoaderVersions(inst.loader, inst.mcVersion)

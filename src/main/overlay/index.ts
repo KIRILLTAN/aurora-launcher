@@ -116,7 +116,8 @@ export function asciiPath(file: string): string {
       const dir = ensureDir(path.join(root, 'AuroraLauncher'))
       const dst = path.join(dir, path.basename(file))
       const src = fs.statSync(file)
-      if (!exists(dst) || fs.statSync(dst).size !== src.size) fs.copyFileSync(file, dst)
+      const old = fs.statSync(dst, { throwIfNoEntry: false })
+      if (!old || old.size !== src.size || old.mtimeMs < src.mtimeMs) fs.copyFileSync(file, dst)
       return dst
     } catch {
       /* нет прав — пробуем следующую папку */
@@ -128,10 +129,11 @@ export function asciiPath(file: string): string {
 function ensureServer(): Promise<void> {
   if (server) return Promise.resolve()
   return new Promise((resolve, reject) => {
-    server = net.createServer(onConnection)
-    server.on('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      port = (server!.address() as net.AddressInfo).port
+    const s = net.createServer(onConnection)
+    s.on('error', reject)
+    s.listen(0, '127.0.0.1', () => {
+      server = s
+      port = (s.address() as net.AddressInfo).port
       resolve()
     })
   })
@@ -146,6 +148,8 @@ export async function prepareOverlay(inst: Instance, v: ResolvedVersion): Promis
   if (!map) return { arg: null, reason: `версия ${inst.mcVersion} (${inst.loader}) пока не поддерживается оверлеем` }
   await ensureServer()
   const token = crypto.randomBytes(12).toString('hex')
+  // прошлый запуск этой сборки мог не дойти до подключения агента
+  for (const [k, x] of sessions) if (x.instance.id === inst.id && !x.socket) sessions.delete(k)
   sessions.set(token, { token, instance: inst, rootId: v.rootId })
   const cfg = overlayConfig()
   const flags = (cfg.borderless ? 'b' : '') + (cfg.autoRefill ? 'r' : '')

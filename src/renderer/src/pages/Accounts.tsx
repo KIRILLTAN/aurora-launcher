@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { Plus, Trash2, Check, ShieldCheck, WifiOff, Globe, Server, ExternalLink } from 'lucide-react'
-import type { AccountType } from '@shared/types'
+import type { Account, AccountType } from '@shared/types'
 import { api } from '../api'
-import { useStore } from '../store'
+import { useStore, activeAccount } from '../store'
 import { AccountAvatar, ACCOUNT_LABEL, Modal, Spinner } from '../components/ui'
 import { CloudCard } from '../components/Cloud'
 
@@ -21,7 +21,8 @@ const PRESETS = [
 export default function AccountsPage() {
   const { accounts, settings, refreshAccounts, toast } = useStore()
   const [adding, setAdding] = useState<AccountType | 'pick' | null>(null)
-  const selected = settings?.selectedAccount || accounts[0]?.id
+  const [removing, setRemoving] = useState<Account | null>(null)
+  const selected = activeAccount({ accounts, settings })?.id
 
   return (
     <div className="page">
@@ -65,7 +66,7 @@ export default function AccountsPage() {
                 {a.id !== selected && (
                   <button className="btn sm" onClick={async () => { await api.selectAccount(a.id); refreshAccounts() }}>Сделать активным</button>
                 )}
-                <button className="btn sm icon danger" title="Удалить" onClick={async () => { await api.removeAccount(a.id); refreshAccounts(); toast('Аккаунт удалён') }}>
+                <button className="btn sm icon danger" title="Удалить" onClick={() => setRemoving(a)}>
                   <Trash2 size={14} />
                 </button>
               </div>
@@ -75,6 +76,31 @@ export default function AccountsPage() {
       )}
 
       <CloudCard />
+
+      {removing && (
+        <Modal
+          title="Удалить аккаунт?"
+          size="narrow"
+          onClose={() => setRemoving(null)}
+          footer={
+            <>
+              <button className="btn ghost" onClick={() => setRemoving(null)}>Отмена</button>
+              <button className="btn danger" onClick={async () => {
+                setRemoving(null)
+                try {
+                  await api.removeAccount(removing.id)
+                  toast('Аккаунт удалён')
+                } catch (e) {
+                  toast((e as Error).message, 'error')
+                }
+                await refreshAccounts()
+              }}><Trash2 size={15} /> Удалить</button>
+            </>
+          }
+        >
+          «{removing.name}» пропадёт из лаунчера.{removing.type === 'offline' ? ' Скин этого оффлайн-аккаунта тоже удалится.' : ' Чтобы вернуть его, придётся войти заново.'} Миры и сборки останутся.
+        </Modal>
+      )}
 
       {adding === 'pick' && (
         <Modal title="Тип аккаунта" onClose={() => setAdding(null)}>
@@ -106,6 +132,7 @@ function AddAccount({ kind, onClose }: { kind: AccountType; onClose: () => void 
   const [err, setErr] = useState<string>()
 
   const submit = async (): Promise<void> => {
+    if (busy) return
     setBusy(true)
     setErr(undefined)
     try {

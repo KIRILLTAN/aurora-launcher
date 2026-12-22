@@ -30,15 +30,19 @@ export default function JavaPage() {
   }
 
   useEffect(() => {
-    api.javas().then((j) => (j.length ? setJavas(j) : scan()))
+    api.javas().then((j) => (j.length ? setJavas(j) : scan())).catch((e) => toast(e.message, 'error'))
     api.javaReleases().then(setReleases).catch((e) => setRelErr(e.message))
   }, [])
   useEffect(() => {
-    for (const j of javas) if (!hints[j.major]) api.javaHint(j.major).then((h) => setHints((x) => ({ ...x, [j.major]: h })))
+    for (const j of javas) if (!hints[j.major]) api.javaHint(j.major).then((h) => setHints((x) => ({ ...x, [j.major]: h }))).catch(() => undefined)
   }, [javas])
   useEffect(() => {
     if (!/^\d+\.\d+/.test(mc)) return setNeed(undefined)
-    api.requiredJava(mc).then(setNeed)
+    let alive = true
+    api.requiredJava(mc).then((n) => alive && setNeed(n)).catch(() => alive && setNeed(undefined))
+    return () => {
+      alive = false
+    }
   }, [mc])
 
   const addManual = async (dir: boolean): Promise<void> => {

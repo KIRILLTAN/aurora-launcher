@@ -11,7 +11,8 @@ import { exists } from '../util/store'
  */
 export function optimizedJvmArgs(preset: Settings['jvmPreset'], javaMajor: number, memMb: number): string[] {
   if (preset === 'custom') return []
-  const common = ['-XX:+UnlockExperimentalVMOptions', '-XX:+DisableExplicitGC', '-XX:+PerfDisableSharedMem', '-XX:+UseStringDeduplication']
+  // Java новее 25 постепенно убирает флаги G1: неизвестный флаг не должен мешать запуску
+  const common = [...(javaMajor > 25 ? ['-XX:+IgnoreUnrecognizedVMOptions'] : []), '-XX:+UnlockExperimentalVMOptions', '-XX:+DisableExplicitGC', '-XX:+PerfDisableSharedMem', '-XX:+UseStringDeduplication']
   if (preset === 'zgc' && javaMajor >= 21) {
     return ['-XX:+UseZGC', ...(javaMajor <= 22 ? ['-XX:+ZGenerational'] : []), ...common]
   }

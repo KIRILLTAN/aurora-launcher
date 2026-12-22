@@ -216,7 +216,7 @@ async function askOllama(prompt: string): Promise<string> {
 async function askClaude(prompt: string): Promise<string> {
   const s = getSettings()
   if (!s.anthropicKey) throw new Error('Добавьте ключ Claude API в настройках или выберите LLM7/Ollama')
-  const client = new Anthropic({ apiKey: s.anthropicKey })
+  const client = new Anthropic({ apiKey: s.anthropicKey, fetch: (url, init) => httpFetch(url instanceof Request ? url.url : String(url), init) })
   try {
     const response = await client.beta.messages.create({
       model: 'claude-opus-5-5',

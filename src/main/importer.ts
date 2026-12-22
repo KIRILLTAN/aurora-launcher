@@ -352,7 +352,10 @@ export interface ImportOptions {
 
 export async function importInstance(file: string, opts?: ImportOptions): Promise<Instance> {
   const src = await openSource(file)
-  const d = await detect(file, src)
+  const d = await detect(file, src).catch((e) => {
+    src.close()
+    throw e
+  })
   if (d === "mrpack" || d === "cfpack") {
     src.close()
     return importPackFile(file)

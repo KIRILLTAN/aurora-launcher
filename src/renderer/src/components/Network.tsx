@@ -25,6 +25,8 @@ export function NetworkCard() {
   const patch = async (p: Partial<Settings>): Promise<void> => setSettings(await api.updateSettings(p))
   const saveProxy = async (next: ProxyConfig): Promise<void> => {
     setPx(next)
+    if (JSON.stringify(next) === JSON.stringify({ ...EMPTY, ...(settings.proxy || {}) })) return
+    if (next.enabled && !(next.host && next.port > 0 && next.port < 65536)) toast('Укажите адрес и порт прокси (1–65535) — пока их нет, используется системный прокси', 'error')
     await patch({ proxy: next })
   }
   const test = async (): Promise<void> => {

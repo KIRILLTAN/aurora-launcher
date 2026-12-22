@@ -1,8 +1,8 @@
 import fs from 'fs'
 import path from 'path'
-import { app } from 'electron'
+import { app, shell } from 'electron'
 import { dirs } from './settings'
-import { USER_AGENT, fetchJson, httpFetch } from './util/net'
+import { USER_AGENT, fetchJson, timedFetch } from './util/net'
 import { getMicrosoftToken, getMcProfile, updateAccountSkin, setOfflineAccountSkin } from './auth/accounts'
 
 /** Скачивает картинку (скин/плащ) и отдаёт data URL — обходит CORS в интерфейсе. */
@@ -13,7 +13,7 @@ export async function fetchImage(url: string): Promise<string> {
     if (!file.startsWith(path.resolve(app.getPath('userData'), 'offline-skins') + path.sep)) throw new Error('Недопустимый путь')
     return 'data:image/png;base64,' + fs.readFileSync(file).toString('base64')
   }
-  const res = await httpFetch(url, { headers: { 'User-Agent': USER_AGENT } })
+  const res = await timedFetch(url, { headers: { 'User-Agent': USER_AGENT } }, 20000)
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   const buf = Buffer.from(await res.arrayBuffer())
   // скин — маленькая картинка; гигантский ответ сервера не должен съесть память лаунчера
@@ -30,7 +30,8 @@ export async function skinByName(name: string, source: 'mojang' | 'ely'): Promis
   }
   const prof = await fetchJson<{ id: string }>(`https://api.mojang.com/users/profiles/minecraft/${encodeURIComponent(name)}`)
   const sess = await fetchJson<{ properties: { name: string; value: string }[] }>(`https://sessionserver.mojang.com/session/minecraft/profile/${prof.id}`)
-  const tex = JSON.parse(Buffer.from(sess.properties.find((p) => p.name === 'textures')!.value, 'base64').toString())
+  const prop = sess.properties?.find((p) => p.name === 'textures')
+  const tex = prop ? JSON.parse(Buffer.from(prop.value, 'base64').toString()) : {}
   const skin = tex.textures?.SKIN
   if (!skin) throw new Error('У игрока стандартный скин')
   return { data: await fetchImage(skin.url), slim: skin.metadata?.model === 'slim' }
@@ -69,13 +70,16 @@ export function listSavedSkins(): SavedSkin[] {
 export function saveSkin(name: string, dataUrl: string, slim: boolean): string {
   const safe = name.replace(/[^\wа-яё -]+/gi, '').trim() || 'skin'
   const file = `${safe}${slim ? '.slim' : ''}.png`
-  for (const old of [`${safe}.png`, `${safe}.slim.png`]) fs.rmSync(path.join(dirs.skins(), old), { force: true })
+  // сначала новый файл, потом старый вариант с другой моделью: при ошибке записи прежний скин останется
   fs.writeFileSync(path.join(dirs.skins(), file), dataUrlToBuffer(dataUrl))
+  fs.rmSync(path.join(dirs.skins(), `${safe}${slim ? '' : '.slim'}.png`), { force: true })
   return file
 }
 
-export function deleteSkin(file: string): void {
-  fs.rmSync(path.join(dirs.skins(), path.basename(file)), { force: true })
+/** Удаляем в корзину: кнопка маленькая, а рисунок после промаха было бы не вернуть. */
+export async function deleteSkin(file: string): Promise<void> {
+  const p = path.join(dirs.skins(), path.basename(file))
+  await shell.trashItem(p).catch(() => fs.rmSync(p, { force: true }))
 }
 
 /** Загрузка скина в профиль Minecraft (аккаунт Microsoft). */
@@ -84,11 +88,11 @@ export async function uploadSkinMicrosoft(accountId: string, dataUrl: string, sl
   const form = new FormData()
   form.append('variant', slim ? 'slim' : 'classic')
   form.append('file', new Blob([dataUrlToBuffer(dataUrl)], { type: 'image/png' }), 'skin.png')
-  const res = await fetch('https://api.minecraftservices.com/minecraft/profile/skins', {
+  const res = await timedFetch('https://api.minecraftservices.com/minecraft/profile/skins', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'User-Agent': USER_AGENT },
     body: form
-  })
+  }, 60000)
   if (!res.ok) throw new Error(`Mojang отклонил скин: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`)
   const prof = await getMcProfile(token)
   const active = prof.skins?.find((s) => s.state === 'ACTIVE')?.url

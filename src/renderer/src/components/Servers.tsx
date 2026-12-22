@@ -24,6 +24,7 @@ export function ServersCard({ instanceId }: { instanceId?: string }) {
 
   const save = async (): Promise<void> => {
     if (!address.trim()) return
+    if (servers.some((s) => s.address.toLowerCase() === address.trim().toLowerCase())) return toast('Этот сервер уже есть в списке', 'error')
     const list = [...servers, { name: name.trim() || address.trim(), address: address.trim() }]
     setSettings(await api.updateSettings({ servers: list }))
     setAdding(false)

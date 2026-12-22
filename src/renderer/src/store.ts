@@ -39,6 +39,12 @@ interface State {
 }
 
 let toastId = 0
+/** Сборки, запуск которых уже идёт: двойной щелчок не должен запускать второй раз. */
+const launching = new Set<string>()
+
+/** Активный аккаунт: выбранный в настройках, а если его уже нет — первый в списке. */
+export const activeAccount = (s: Pick<State, 'accounts' | 'settings'>): Account | undefined =>
+  s.accounts.find((a) => a.id === s.settings?.selectedAccount) || s.accounts[0]
 
 export const useStore = create<State>((set, get) => ({
   page: 'home',
@@ -70,6 +76,8 @@ export const useStore = create<State>((set, get) => ({
       api.updateStatus()
     ])
     set({ settings, accounts, instances, running, update })
+    // окно могли открыть заново, пока игра ещё идёт
+    document.documentElement.classList.toggle('game-running', running.length > 0)
     void get().refreshCloud()
     applyTheme(settings)
   },
@@ -95,8 +103,10 @@ export const useStore = create<State>((set, get) => ({
   setCreateOpen: (createOpen) => set({ createOpen }),
 
   play: async (instanceId, server) => {
-    const { settings, accounts, instances, toast } = get()
-    const acc = settings?.selectedAccount || accounts[0]?.id
+    const { instances, running, toast } = get()
+    if (launching.has(instanceId)) return
+    if (running.includes(instanceId)) return toast('Эта сборка уже запущена')
+    const acc = activeAccount(get())?.id
     // Pomme входит в аккаунт Microsoft сам, аккаунт лаунчера ему не нужен
     const rust = instances.find((i) => i.id === instanceId)?.engine === 'rust'
     if (!acc && !rust) {
@@ -104,12 +114,17 @@ export const useStore = create<State>((set, get) => ({
       set({ page: 'accounts' })
       return
     }
+    launching.add(instanceId)
     useLogs.getState().clear(instanceId)
     try {
       await api.launch(instanceId, acc, server)
+      // главный процесс запомнил эту сборку как последнюю выбранную
+      set({ settings: await api.settings() })
     } catch (e) {
       const msg = (e as Error).message
       if (msg !== 'Отменено') toast(msg, 'error')
+    } finally {
+      launching.delete(instanceId)
     }
   }
 }))
@@ -125,8 +140,9 @@ function applyTheme(s: PublicSettings): void {
 export const useTasks = create<{ tasks: Task[] }>(() => ({ tasks: [] }))
 
 /** Логи игры: копятся в буфере и отрисовываются пачками, а не на каждую строку. */
+export type LogLine = GameLog & { n?: number }
 interface LogState {
-  logs: Record<string, GameLog[]>
+  logs: Record<string, LogLine[]>
   clear: (id: string) => void
 }
 export const useLogs = create<LogState>((set, get) => ({
@@ -134,7 +150,8 @@ export const useLogs = create<LogState>((set, get) => ({
   clear: (id) => set({ logs: { ...get().logs, [id]: [] } })
 }))
 
-const pending: GameLog[] = []
+const pending: LogLine[] = []
+let lineNo = 0
 let flushTimer: ReturnType<typeof setTimeout> | null = null
 function flushLogs(): void {
   flushTimer = null
@@ -147,6 +164,8 @@ function flushLogs(): void {
       logs[l.instanceId] = logs[l.instanceId] ? logs[l.instanceId].slice() : []
       touched.add(l.instanceId)
     }
+    // номер строки — постоянный ключ для списка: при прокрутке буфера React не перерисовывает все строки
+    l.n = ++lineNo
     logs[l.instanceId].push(l)
   }
   for (const k of touched) if (logs[k].length > 3000) logs[k] = logs[k].slice(-3000)
@@ -165,8 +184,11 @@ export function bindEvents(): () => void {
   }
   const offs = [
     api.on<Task>('task:update', (t) => {
-      const tasks = useTasks.getState().tasks.filter((x) => x.id !== t.id)
-      tasks.unshift({ ...t })
+      // задача остаётся на своём месте, иначе две параллельные загрузки прыгали бы местами
+      const tasks = useTasks.getState().tasks.slice()
+      const at = tasks.findIndex((x) => x.id === t.id)
+      if (at >= 0) tasks[at] = { ...t }
+      else tasks.unshift({ ...t })
       useTasks.setState({ tasks: tasks.slice(0, 30) })
       if (t.status === 'done' || t.status === 'cancelled') {
         setTimeout(() => useTasks.setState({ tasks: useTasks.getState().tasks.filter((x) => x.id !== t.id) }), t.status === 'done' ? 4000 : 2500)

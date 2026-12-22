@@ -2,9 +2,10 @@ import { lazy, Suspense, useEffect, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { Home, Boxes, Compass, Users, Coffee, Palette, Settings as Cog, Minus, X, Download, RefreshCw, AlertTriangle, CheckCircle2, Info, Ban } from 'lucide-react'
 import logo from './assets/logo.png'
-import { useStore, useTasks, bindEvents, type Page } from './store'
+import { useStore, useTasks, bindEvents, activeAccount, type Page } from './store'
 import { api } from './api'
 import { AccountAvatar, ACCOUNT_LABEL, Spinner } from './components/ui'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import HomePage from './pages/Home'
 import LibraryPage from './pages/Library'
 import InstancePage from './pages/Instance'
@@ -31,13 +32,14 @@ const NAV: { id: Page; label: string; icon: typeof Home }[] = [
 const NAV_STEP = 48
 
 export default function App() {
-  const { page, go, refresh, instanceCount, account, toasts, dismissToast, crash, createOpen, importing, update } = useStore(
+  const { page, openInstanceId, go, refresh, instanceCount, account, toasts, dismissToast, crash, createOpen, importing, update } = useStore(
     useShallow((s) => ({
       page: s.page,
+      openInstanceId: s.openInstanceId,
       go: s.go,
       refresh: s.refresh,
       instanceCount: s.instances.length,
-      account: s.accounts.find((a) => a.id === s.settings?.selectedAccount) || s.accounts[0],
+      account: activeAccount(s),
       toasts: s.toasts,
       dismissToast: s.dismissToast,
       crash: !!s.crash,
@@ -51,6 +53,11 @@ export default function App() {
 
   useEffect(() => {
     const off = bindEvents()
+    // ошибка любой кнопки, которую никто не обработал, должна быть видна, а не теряться молча
+    const onReject = (e: PromiseRejectionEvent): void => {
+      if (e.reason instanceof Error && e.reason.message) useStore.getState().toast(e.reason.message, 'error')
+    }
+    window.addEventListener('unhandledrejection', onReject)
     const offVisible = api.on<boolean>('win:visible', (v) => document.documentElement.classList.toggle('window-hidden', v === false))
     refresh()
       .catch((e) => useStore.getState().toast(String(e), 'error'))
@@ -58,6 +65,7 @@ export default function App() {
     return () => {
       off()
       offVisible()
+      window.removeEventListener('unhandledrejection', onReject)
     }
   }, [])
 
@@ -122,7 +130,9 @@ export default function App() {
           <main className="main">
             {ready ? (
               <Suspense fallback={<div className="empty"><Spinner lg /></div>}>
-                <Current key={page} />
+                <ErrorBoundary key={page} onHome={() => go('home')}>
+                  <Current key={page === 'instance' ? `instance:${openInstanceId}` : page} />
+                </ErrorBoundary>
               </Suspense>
             ) : (
               <div className="empty"><Spinner lg /></div>

@@ -108,10 +108,19 @@ export function timeAgo(ts?: number): string {
   return new Date(ts).toLocaleDateString('ru-RU')
 }
 
+/** Открытые окна по порядку: Escape закрывает только верхнее. */
+const modalStack: object[] = []
+
 export function Modal(props: { title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; size?: 'wide' | 'narrow'; icon?: ReactNode }) {
   const [closing, setClosing] = useState(false)
   const onCloseRef = useRef(props.onClose)
   onCloseRef.current = props.onClose
+  const self = useRef({})
+  useEffect(() => {
+    const me = self.current
+    modalStack.push(me)
+    return () => void modalStack.splice(modalStack.indexOf(me), 1)
+  }, [])
   /** Сначала проигрываем анимацию закрытия, потом убираем окно. */
   const close = (): void => {
     if (closing) return
@@ -120,7 +129,7 @@ export function Modal(props: { title: ReactNode; onClose: () => void; children: 
   }
   useEffect(() => {
     const k = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') close()
+      if (e.key === 'Escape' && modalStack[modalStack.length - 1] === self.current) close()
     }
     window.addEventListener('keydown', k)
     return () => window.removeEventListener('keydown', k)
@@ -146,6 +155,19 @@ export function Switch({ on, onChange }: { on: boolean; onChange: (v: boolean) =
   return <button className={`switch ${on ? 'on' : ''}`} onClick={() => onChange(!on)} />
 }
 
+/** Число: печатать можно свободно, сохраняется готовое значение — по Enter или при выходе из поля. */
+export function NumberInput({ value, min, max, width, onCommit }: { value: number; min: number; max: number; width?: number; onCommit: (v: number) => void }) {
+  const [text, setText] = useState(String(value))
+  useEffect(() => setText(String(value)), [value])
+  const commit = (): void => {
+    const n = parseInt(text)
+    const v = Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : value
+    setText(String(v))
+    if (v !== value) onCommit(v)
+  }
+  return <input className="input" type="number" min={min} max={max} style={width ? { width } : undefined} value={text} onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === 'Enter' && commit()} />
+}
+
 /** Голова игрока, нарисованная из текстуры скина (лицо + слой шапки). */
 export function SkinHead({ src, size = 40, className = '' }: { src?: string; size?: number; className?: string }) {
   const ref = useRef<HTMLCanvasElement>(null)
@@ -159,14 +181,19 @@ export function SkinHead({ src, size = 40, className = '' }: { src?: string; siz
       drawDefaultHead(ctx)
       return
     }
+    let alive = true
     const img = new Image()
     img.onload = () => {
+      if (!alive) return
       ctx.clearRect(0, 0, 8, 8)
       ctx.drawImage(img, 8, 8, 8, 8, 0, 0, 8, 8)
       ctx.drawImage(img, 40, 8, 8, 8, 0, 0, 8, 8)
     }
-    img.onerror = () => drawDefaultHead(ctx)
+    img.onerror = () => alive && drawDefaultHead(ctx)
     img.src = src
+    return () => {
+      alive = false
+    }
   }, [src])
   return <canvas ref={ref} width={8} height={8} className={`avatar ${className}`} style={{ width: size, height: size }} />
 }
@@ -193,13 +220,17 @@ export function useSkin(account?: Account): string | undefined {
   useEffect(() => {
     setData(undefined)
     if (!account?.skinUrl) return
+    let alive = true
     let p = skinCache.get(account.skinUrl)
     if (!p) {
       p = api.fetchImage(account.skinUrl)
       skinCache.set(account.skinUrl, p)
       p.catch(() => skinCache.delete(account.skinUrl!))
     }
-    p.then(setData).catch(() => undefined)
+    p.then((d) => alive && setData(d)).catch(() => undefined)
+    return () => {
+      alive = false
+    }
   }, [account?.skinUrl])
   return data
 }
@@ -211,6 +242,7 @@ export function AccountAvatar({ account, size = 40 }: { account?: Account; size?
 
 export function InstanceIcon({ inst, size }: { inst: Pick<Instance, 'name' | 'icon'>; size?: 'lg' }) {
   const [broken, setBroken] = useState(false)
+  useEffect(() => setBroken(false), [inst.icon])
   return (
     <div className={`inst-icon ${size || ''}`}>
       {inst.icon && !broken ? <img src={inst.icon} onError={() => setBroken(true)} /> : inst.name.slice(0, 1).toUpperCase()}
@@ -265,6 +297,8 @@ export function Markdown({ text }: { text: string }) {
     } else flush()
   }
   flush()
+  // ответ могли оборвать посреди блока кода — его строки тоже показываем
+  if (code) blocks.push(<pre key={blocks.length}><code>{(code as string[]).join('\n')}</code></pre>)
   return <div className="md selectable">{blocks}</div>
 }
 

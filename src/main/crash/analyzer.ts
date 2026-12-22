@@ -18,8 +18,7 @@ const KNOWN_CONFLICTS: [string, string, string][] = [
   ['canvas', 'sodium', 'Canvas и Sodium заменяют рендер'],
   ['iris', 'oculus', 'Iris и Oculus — один и тот же мод для разных загрузчиков'],
   ['phosphor', 'starlight', 'Phosphor и Starlight оба переписывают освещение'],
-  ['lithium', 'canary', 'Lithium и Canary — один мод для разных загрузчиков'],
-  ['modernfix', 'ferritecore', 'Иногда конфликтуют на старых версиях ModernFix']
+  ['lithium', 'canary', 'Lithium и Canary — один мод для разных загрузчиков']
 ]
 
 function newestFile(dir: string, since: number, re: RegExp): string | undefined {
